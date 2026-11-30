@@ -24,8 +24,11 @@ GetClassNameW
 GetWindowThreadProcessId
 IsWindow
 IsWindowVisible
+IsIconic
 GetForegroundWindow
 SetForegroundWindow
+GetShellWindow
+GetDesktopWindow
 DefWindowProcW
 CallWindowProcW
 GetMessageW
@@ -156,6 +159,7 @@ AC_SRC_OVER
 AC_SRC_ALPHA
 UPDATE_LAYERED_WINDOW_FLAGS
 DwmSetWindowAttribute
+DwmGetWindowAttribute
 DwmGetColorizationColor
 DwmExtendFrameIntoClientArea
 MARGINS

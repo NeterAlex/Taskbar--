@@ -347,7 +347,7 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
         // Walk upward in Z-order from widget; if we hit taskbarHwnd above us, reassert TopMost
         HWND cursor = new((void*)widgetHwnd);
-        for (int i = 0; i < 24; i++)
+        for (int i = 0; i < 128; i++)
         {
             cursor = PInvoke.GetWindow(cursor, GET_WINDOW_CMD.GW_HWNDPREV);
             if (cursor == default)

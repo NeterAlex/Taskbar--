@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using TaskbarCountdown.Core.Layout;
 using Windows.Win32;
 using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Dwm;
 using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.UI.Shell;
 
@@ -104,7 +105,27 @@ public static unsafe class TaskbarDetector
     public static bool IsFullscreenWindowOnMonitor(nint taskbarHwnd, PixelRect monitorRect)
     {
         HWND fg = PInvoke.GetForegroundWindow();
-        if (fg == default || fg.Value == (void*)taskbarHwnd || !PInvoke.IsWindowVisible(fg))
+        if (fg == default ||
+            fg.Value == (void*)taskbarHwnd ||
+            fg == PInvoke.GetShellWindow() ||
+            fg == PInvoke.GetDesktopWindow() ||
+            !PInvoke.IsWindowVisible(fg) ||
+            PInvoke.IsIconic(fg))
+        {
+            return false;
+        }
+
+        // Skip DWM-cloaked hosts (inactive virtual desktops / suspended UWP frames).
+        int cloaked = 0;
+        if (PInvoke.DwmGetWindowAttribute(fg, DWMWINDOWATTRIBUTE.DWMWA_CLOAKED, &cloaked, sizeof(int)).Succeeded && cloaked != 0)
+        {
+            return false;
+        }
+
+        // Clicking the desktop or having no open windows focuses Progman/WorkerW whose rect spans the full screen.
+        char* buffer = stackalloc char[64];
+        int len = PInvoke.GetClassName(fg, buffer, 64);
+        if (len > 0 && FullscreenWindowClassifier.IsNonOccludingShellClass(new ReadOnlySpan<char>(buffer, len)))
         {
             return false;
         }
@@ -114,10 +135,9 @@ public static unsafe class TaskbarDetector
             return false;
         }
 
-        return fgRect.left <= monitorRect.Left &&
-               fgRect.top <= monitorRect.Top &&
-               fgRect.right >= monitorRect.Right &&
-               fgRect.bottom >= monitorRect.Bottom;
+        return FullscreenWindowClassifier.DoesRectCoverMonitor(
+            new PixelRect(fgRect.left, fgRect.top, fgRect.right, fgRect.bottom),
+            monitorRect);
     }
 
     private static bool TryBuildTarget(HWND hwnd, bool isPrimary, out TaskbarWindowTarget target)

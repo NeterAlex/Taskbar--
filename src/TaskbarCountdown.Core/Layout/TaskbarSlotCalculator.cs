@@ -147,3 +147,21 @@ public static class TaskbarSlotCalculator
         return (leftBoundary, Math.Max(leftBoundary, rightBoundary));
     }
 }
+
+public static class FullscreenWindowClassifier
+{
+    public static bool IsNonOccludingShellClass(ReadOnlySpan<char> className) =>
+        className.Equals("Progman", StringComparison.Ordinal) ||
+        className.Equals("WorkerW", StringComparison.Ordinal) ||
+        className.Equals("SHELLDLL_DefView", StringComparison.Ordinal) ||
+        className.Equals("Shell_TrayWnd", StringComparison.Ordinal) ||
+        className.Equals("Shell_SecondaryTrayWnd", StringComparison.Ordinal);
+
+    public static bool DoesRectCoverMonitor(PixelRect windowRect, PixelRect monitorRect) =>
+        !windowRect.IsEmpty &&
+        !monitorRect.IsEmpty &&
+        windowRect.Left <= monitorRect.Left &&
+        windowRect.Top <= monitorRect.Top &&
+        windowRect.Right >= monitorRect.Right &&
+        windowRect.Bottom >= monitorRect.Bottom;
+}

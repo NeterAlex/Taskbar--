@@ -1,5 +1,6 @@
 using System.Globalization;
 using TaskbarCountdown.Core.Calendar;
+using TaskbarCountdown.Core.Layout;
 using TaskbarCountdown.Core.Models;
 using TaskbarCountdown.Core.Scheduling;
 using TaskbarCountdown.Core.Storage;
@@ -289,5 +290,33 @@ public sealed class AppDataStoreTests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+    }
+}
+
+public sealed class FullscreenWindowClassifierTests
+{
+    [Theory]
+    [InlineData("Progman", true)]
+    [InlineData("WorkerW", true)]
+    [InlineData("SHELLDLL_DefView", true)]
+    [InlineData("Shell_TrayWnd", true)]
+    [InlineData("Shell_SecondaryTrayWnd", true)]
+    [InlineData("Chrome_WidgetWin_1", false)]
+    [InlineData("ApplicationFrameWindow", false)]
+    [InlineData("", false)]
+    public void DesktopAndShellWindowClassesNeverTriggerFullscreenHide(string className, bool expected)
+    {
+        Assert.Equal(expected, FullscreenWindowClassifier.IsNonOccludingShellClass(className));
+    }
+
+    [Fact]
+    public void DoesRectCoverMonitorDistinguishesFullscreenFromMaximizedDesktopWindows()
+    {
+        var monitor = new PixelRect(0, 0, 1920, 1080);
+
+        Assert.True(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(0, 0, 1920, 1080), monitor));
+        Assert.True(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(-1920, 0, 3840, 1080), monitor));
+        Assert.False(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(-8, -8, 1928, 1032), monitor));
+        Assert.False(FullscreenWindowClassifier.DoesRectCoverMonitor(default, monitor));
     }
 }
