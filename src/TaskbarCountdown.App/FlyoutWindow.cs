@@ -1,0 +1,599 @@
+using System.Runtime.InteropServices;
+using TaskbarCountdown.Core.Layout;
+using TaskbarCountdown.Core.Models;
+using TaskbarCountdown.Interop.Win32;
+using TaskbarCountdown.Rendering;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Direct2D;
+using Windows.Win32.Graphics.Direct2D.Common;
+using Windows.Win32.Graphics.Gdi;
+using Windows.Win32.UI.Controls;
+using Windows.Win32.UI.WindowsAndMessaging;
+
+namespace TaskbarCountdown.App;
+
+internal interface IFlyoutHostCallbacks
+{
+    void OnFlyoutAction(FlyoutActionKind action, int intParam, Guid eventId, string? stringParam);
+    IReadOnlyList<CountdownEvaluation> GetEvaluations();
+    Guid? GetActivePinnedId();
+    TaskbarSettings GetSettings();
+    ThemeColors GetCurrentTheme();
+    EventEditorDraft GetDraft();
+    string? GetSettingsToast();
+}
+
+internal sealed unsafe class FlyoutWindow : IDisposable
+{
+    private const string ClassName = "TaskbarCountdown_AcrylicFlyout";
+    private const int TitleEditControlId = 1001;
+    private const nuint TimerIdIdleReleaseGpu = 20;
+    private const uint IdleReleaseGpuMs = 30_000;
+    private static ushort _sClassAtom;
+
+    private readonly D2DRenderContext _d2dContext;
+    private readonly FlyoutRenderer _renderer;
+    private readonly IFlyoutHostCallbacks _callbacks;
+    private readonly GCHandle _selfHandle;
+
+    private HWND _hwnd;
+    private HWND _titleEditHwnd;
+    private DeleteObjectHFONTSafeHandle? _editFont;
+    private HBRUSH _editBgBrush;
+    private bool _editBgBrushDark;
+
+    private ID2D1HwndRenderTarget* _hwndRt;
+    private List<FlyoutHitZone> _hitZones = [];
+    private FlyoutPage _currentPage = FlyoutPage.List;
+    private int _widthPx = 368;
+    private int _heightPx = 340;
+    private float _dpiScale = 1.0f;
+    private int _scrollOffsetPx;
+    private float _hoverX = -1f;
+    private float _hoverY = -1f;
+    private int _lastHoverZoneIndex = -1;
+    private bool _trackingLeave;
+    private bool _suppressEditChange;
+    private bool _disposed;
+
+    public bool IsVisible => _hwnd != default && PInvoke.IsWindowVisible(_hwnd);
+    public long LastClosedTickMs { get; private set; }
+    public FlyoutPage CurrentPage => _currentPage;
+
+    public FlyoutWindow(D2DRenderContext d2dContext, FlyoutRenderer renderer, IFlyoutHostCallbacks callbacks)
+    {
+        _d2dContext = d2dContext;
+        _renderer = renderer;
+        _callbacks = callbacks;
+        _selfHandle = GCHandle.Alloc(this);
+
+        if (_sClassAtom == 0)
+        {
+            _sClassAtom = WindowHelpers.RegisterWindowClass(ClassName, &WndProc, PInvoke.IDC_ARROW);
+        }
+
+        fixed (char* pClass = ClassName)
+        fixed (char* pTitle = "TaskbarCountdownFlyout")
+        {
+            _hwnd = PInvoke.CreateWindowEx(
+                WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_TOPMOST,
+                new PCWSTR(pClass),
+                new PCWSTR(pTitle),
+                WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CLIPCHILDREN,
+                0, 0, _widthPx, _heightPx,
+                default,
+                default,
+                PInvoke.GetModuleHandle((PCWSTR)null),
+                null);
+        }
+
+        WindowHelpers.SetWindowUserData(_hwnd, _selfHandle);
+        CreateTitleEditChild();
+    }
+
+    private void EnsureRenderTarget()
+    {
+        if (_hwndRt == null && _hwnd != default)
+        {
+            _hwndRt = _d2dContext.CreateHwndRenderTarget((nint)_hwnd.Value, (uint)Math.Max(1, _widthPx), (uint)Math.Max(1, _heightPx));
+        }
+    }
+
+    private void ReleaseRenderTarget()
+    {
+        if (_hwndRt != null)
+        {
+            _hwndRt->Release();
+            _hwndRt = null;
+        }
+    }
+
+    public void ShowAt(PixelRect anchorRect, PixelRect monitorRect, float dpiScale, FlyoutPage page)
+    {
+        if (_hwnd != default)
+        {
+            PInvoke.KillTimer(_hwnd, TimerIdIdleReleaseGpu);
+        }
+
+        _currentPage = page;
+        float clampedDpi = Math.Clamp(dpiScale, 1.0f, 4.0f);
+        if (Math.Abs(clampedDpi - _dpiScale) > 0.01f)
+        {
+            _dpiScale = clampedDpi;
+            RecreateEditFont();
+        }
+        else
+        {
+            _dpiScale = clampedDpi;
+        }
+
+        _scrollOffsetPx = 0;
+
+        UpdateLayoutSizeAndPosition(anchorRect, monitorRect);
+        EnsureRenderTarget();
+        NativeThemeReader.ApplyWin11PopupBackdrop((nint)_hwnd.Value, _callbacks.GetCurrentTheme().IsDark, useAcrylic: false);
+
+        SyncTitleEditVisibilityAndText();
+
+        PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_SHOW);
+        PInvoke.SetForegroundWindow(_hwnd);
+        if (_currentPage == FlyoutPage.Editor && _titleEditHwnd != default)
+        {
+            PInvoke.SetFocus(_titleEditHwnd);
+        }
+
+        PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+    }
+
+    public void SwitchPage(FlyoutPage page, PixelRect anchorRect, PixelRect monitorRect, float? dpiScale = null)
+    {
+        _currentPage = page;
+        if (dpiScale is { } ds)
+        {
+            float clampedDpi = Math.Clamp(ds, 1.0f, 4.0f);
+            if (Math.Abs(clampedDpi - _dpiScale) > 0.01f)
+            {
+                _dpiScale = clampedDpi;
+                RecreateEditFont();
+            }
+        }
+
+        _scrollOffsetPx = 0;
+        UpdateLayoutSizeAndPosition(anchorRect, monitorRect);
+        EnsureRenderTarget();
+        SyncTitleEditVisibilityAndText();
+        if (_currentPage == FlyoutPage.Editor && _titleEditHwnd != default)
+        {
+            PInvoke.SetFocus(_titleEditHwnd);
+        }
+
+        PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+    }
+
+    public void RefreshVisuals(PixelRect anchorRect, PixelRect monitorRect, float? dpiScale = null)
+    {
+        if (!IsVisible)
+        {
+            return;
+        }
+
+        if (dpiScale is { } ds)
+        {
+            float clampedDpi = Math.Clamp(ds, 1.0f, 4.0f);
+            if (Math.Abs(clampedDpi - _dpiScale) > 0.01f)
+            {
+                _dpiScale = clampedDpi;
+                RecreateEditFont();
+            }
+        }
+
+        UpdateLayoutSizeAndPosition(anchorRect, monitorRect);
+        EnsureRenderTarget();
+        NativeThemeReader.ApplyWin11PopupBackdrop((nint)_hwnd.Value, _callbacks.GetCurrentTheme().IsDark, useAcrylic: false);
+        SyncTitleEditVisibilityAndText();
+        PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+    }
+
+    public void Hide()
+    {
+        if (_hwnd != default && IsVisible)
+        {
+            PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_HIDE);
+            LastClosedTickMs = Environment.TickCount64;
+            PInvoke.SetTimer(_hwnd, TimerIdIdleReleaseGpu, IdleReleaseGpuMs, null);
+        }
+    }
+
+    private void UpdateLayoutSizeAndPosition(PixelRect anchorRect, PixelRect monitorRect)
+    {
+        int count = _callbacks.GetEvaluations().Count;
+        EventEditorDraft draft = _callbacks.GetDraft();
+        TaskbarSettings settings = _callbacks.GetSettings();
+        _widthPx = (int)Math.Ceiling(FlyoutRenderer.BaseWidthDip * _dpiScale);
+        _heightPx = FlyoutRenderer.MeasureDesiredHeightPx(
+            _currentPage,
+            count,
+            _dpiScale,
+            isCalendarOpen: draft.RuleKindIndex == 0 && draft.IsCalendarPopupOpen,
+            hasCustomOffset: settings.Anchor == DockAnchor.CustomOffset);
+
+        int gap = (int)Math.Round(8 * _dpiScale);
+        int margin = (int)Math.Round(12 * _dpiScale);
+
+        int centerX = anchorRect.Left + (anchorRect.Width / 2);
+        int x = centerX - (_widthPx / 2);
+        x = Math.Clamp(x, monitorRect.Left + margin, Math.Max(monitorRect.Left + margin, monitorRect.Right - _widthPx - margin));
+
+        // Open above taskbar if taskbar is in lower half of monitor, otherwise open below
+        bool openAbove = anchorRect.Top >= monitorRect.Top + (monitorRect.Height / 2);
+        int y = openAbove ? anchorRect.Top - _heightPx - gap : anchorRect.Bottom + gap;
+        y = Math.Clamp(y, monitorRect.Top + margin, Math.Max(monitorRect.Top + margin, monitorRect.Bottom - _heightPx - margin));
+
+        PInvoke.SetWindowPos(
+            _hwnd,
+            HWND.HWND_TOPMOST,
+            x, y, _widthPx, _heightPx,
+            SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
+
+        if (_hwndRt != null)
+        {
+            var sz = new D2D_SIZE_U { width = (uint)Math.Max(1, _widthPx), height = (uint)Math.Max(1, _heightPx) };
+            _hwndRt->Resize(&sz);
+        }
+    }
+
+    private void CreateTitleEditChild()
+    {
+        fixed (char* pClass = "EDIT")
+        fixed (char* pText = "")
+        {
+            _titleEditHwnd = PInvoke.CreateWindowEx(
+                default,
+                new PCWSTR(pClass),
+                new PCWSTR(pText),
+                WINDOW_STYLE.WS_CHILD | (WINDOW_STYLE)PInvoke.ES_AUTOHSCROLL,
+                16, 68, 300, 22,
+                _hwnd,
+                new HMENU((void*)TitleEditControlId),
+                PInvoke.GetModuleHandle((PCWSTR)null),
+                null);
+        }
+
+        RecreateEditFont();
+    }
+
+    private void RecreateEditFont()
+    {
+        if (_titleEditHwnd == default)
+        {
+            return;
+        }
+
+        _editFont?.Dispose();
+        int heightPx = -(int)Math.Round(14 * _dpiScale);
+        _editFont = PInvoke.CreateFont(
+            heightPx, 0, 0, 0, 500, 0, 0, 0,
+            FONT_CHARSET.DEFAULT_CHARSET,
+            FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS,
+            FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
+            FONT_QUALITY.CLEARTYPE_QUALITY,
+            (uint)FONT_PITCH.DEFAULT_PITCH,
+            "Segoe UI Variable Text");
+
+        PInvoke.SendMessage(_titleEditHwnd, PInvoke.WM_SETFONT, (WPARAM)(nuint)_editFont.DangerousGetHandle(), (LPARAM)1);
+    }
+
+    private void SyncTitleEditVisibilityAndText()
+    {
+        if (_titleEditHwnd == default)
+        {
+            return;
+        }
+
+        if (_currentPage == FlyoutPage.Editor)
+        {
+            EventEditorDraft draft = _callbacks.GetDraft();
+            _suppressEditChange = true;
+            try
+            {
+                PInvoke.SetWindowText(_titleEditHwnd, draft.Title);
+                PInvoke.SendMessage(_titleEditHwnd, PInvoke.EM_SETSEL, (WPARAM)0, (LPARAM)(-1));
+            }
+            finally
+            {
+                _suppressEditChange = false;
+            }
+
+            PInvoke.ShowWindow(_titleEditHwnd, SHOW_WINDOW_CMD.SW_SHOW);
+        }
+        else
+        {
+            PInvoke.ShowWindow(_titleEditHwnd, SHOW_WINDOW_CMD.SW_HIDE);
+        }
+    }
+
+    private void RenderFrame()
+    {
+        EnsureRenderTarget();
+        if (_hwndRt == null)
+        {
+            return;
+        }
+
+        FlyoutRenderResult result = _renderer.Render(
+            _hwndRt,
+            _widthPx,
+            _heightPx,
+            _dpiScale,
+            _currentPage,
+            _callbacks.GetEvaluations(),
+            _callbacks.GetActivePinnedId(),
+            _scrollOffsetPx,
+            _callbacks.GetDraft(),
+            _callbacks.GetSettings(),
+            DateTime.Now,
+            _callbacks.GetCurrentTheme(),
+            _hoverX,
+            _hoverY,
+            _callbacks.GetSettingsToast());
+
+        _hitZones = result.HitZones;
+
+        if (_currentPage == FlyoutPage.Editor && result.TitleEditBoxRect is { } box && _titleEditHwnd != default)
+        {
+            PInvoke.MoveWindow(
+                _titleEditHwnd,
+                (int)Math.Round(box.left),
+                (int)Math.Round(box.top),
+                Math.Max(40, (int)Math.Round(box.right - box.left)),
+                Math.Max(18, (int)Math.Round(box.bottom - box.top)),
+                true);
+        }
+    }
+
+    private LRESULT HandleCtlColorEdit(HDC hdc)
+    {
+        ThemeColors theme = _callbacks.GetCurrentTheme();
+        uint bgRgb = theme.IsDark ? 0x002E2623u : 0x00FFFFFFu; // BGR for #23262E / #FFFFFF
+        uint fgRgb = theme.IsDark ? 0x00F0EDEB : 0x001F1A18u;   // BGR for #EBEDF0 / #181A1F
+
+        if (_editBgBrush == default || _editBgBrushDark != theme.IsDark)
+        {
+            if (_editBgBrush != default)
+            {
+                PInvoke.DeleteObject(_editBgBrush);
+            }
+
+            _editBgBrush = PInvoke.CreateSolidBrush(new COLORREF(bgRgb));
+            _editBgBrushDark = theme.IsDark;
+        }
+
+        PInvoke.SetTextColor(hdc, new COLORREF(fgRgb));
+        PInvoke.SetBkColor(hdc, new COLORREF(bgRgb));
+        return (LRESULT)(nint)_editBgBrush.Value;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static LRESULT WndProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
+    {
+        FlyoutWindow? self = WindowHelpers.GetWindowUserData<FlyoutWindow>(hwnd);
+        if (self is null || self._disposed)
+        {
+            return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
+        }
+
+        switch (msg)
+        {
+            case PInvoke.WM_ERASEBKGND:
+                return (LRESULT)1;
+
+            case PInvoke.WM_PAINT:
+                PInvoke.BeginPaint(hwnd, out PAINTSTRUCT ps);
+                self.RenderFrame();
+                PInvoke.EndPaint(hwnd, in ps);
+                return (LRESULT)0;
+
+            case PInvoke.WM_CTLCOLOREDIT:
+                return self.HandleCtlColorEdit(new HDC((void*)(nint)wParam.Value));
+
+            case PInvoke.WM_COMMAND:
+                if (WindowHelpers.LowWord(wParam.Value) == TitleEditControlId &&
+                    WindowHelpers.HighWord(wParam.Value) == PInvoke.EN_CHANGE &&
+                    !self._suppressEditChange)
+                {
+                    int len = PInvoke.GetWindowTextLength(self._titleEditHwnd);
+                    if (len >= 0 && len <= 128)
+                    {
+                        char* buf = stackalloc char[len + 1];
+                        int read = PInvoke.GetWindowText(self._titleEditHwnd, buf, len + 1);
+                        self._callbacks.GetDraft().Title = new string(buf, 0, read);
+                    }
+                }
+
+                return (LRESULT)0;
+
+            case PInvoke.WM_MOUSEMOVE:
+                if (!self._trackingLeave)
+                {
+                    self._trackingLeave = true;
+                    WindowHelpers.TrackMouseLeave(hwnd);
+                }
+
+                self._hoverX = WindowHelpers.SignedLowWord(lParam.Value);
+                self._hoverY = WindowHelpers.SignedHighWord(lParam.Value);
+                int hoveredIdx = self.FindHitZoneIndex(self._hoverX, self._hoverY);
+                if (hoveredIdx != self._lastHoverZoneIndex)
+                {
+                    self._lastHoverZoneIndex = hoveredIdx;
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                }
+
+                return (LRESULT)0;
+
+            case PInvoke.WM_MOUSELEAVE:
+                self._trackingLeave = false;
+                self._hoverX = -1f;
+                self._hoverY = -1f;
+                if (self._lastHoverZoneIndex != -1)
+                {
+                    self._lastHoverZoneIndex = -1;
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                }
+
+                return (LRESULT)0;
+
+            case PInvoke.WM_LBUTTONUP:
+                float clickX = WindowHelpers.SignedLowWord(lParam.Value);
+                float clickY = WindowHelpers.SignedHighWord(lParam.Value);
+                for (int i = 0; i < self._hitZones.Count; i++)
+                {
+                    FlyoutHitZone zone = self._hitZones[i];
+                    if (FlyoutRenderer.HitTest(zone.Bounds, clickX, clickY))
+                    {
+                        if (zone.IntParam == 0 && IsStepperAction(zone.Action))
+                        {
+                            continue;
+                        }
+
+                        self._callbacks.OnFlyoutAction(zone.Action, zone.IntParam, zone.EventId, zone.StringParam);
+                        break;
+                    }
+                }
+
+                return (LRESULT)0;
+
+            case PInvoke.WM_MOUSEWHEEL:
+            {
+                int delta = WindowHelpers.SignedHighWord(wParam.Value);
+                if (self._currentPage == FlyoutPage.List)
+                {
+                    int count = self._callbacks.GetEvaluations().Count;
+                    int contentH = (int)Math.Ceiling(count * 48f * self._dpiScale);
+                    int viewportH = self._heightPx - (int)Math.Ceiling(70f * self._dpiScale);
+                    int maxScroll = Math.Max(0, contentH - viewportH);
+                    self._scrollOffsetPx = Math.Clamp(self._scrollOffsetPx - (delta > 0 ? 36 : -36), 0, maxScroll);
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                }
+                else
+                {
+                    int hoveredStepIdx = self.FindHitZoneIndex(self._hoverX, self._hoverY);
+                    if (hoveredStepIdx >= 0)
+                    {
+                        FlyoutHitZone z = self._hitZones[hoveredStepIdx];
+                        if (IsStepperAction(z.Action))
+                        {
+                            self._callbacks.OnFlyoutAction(z.Action, delta > 0 ? 1 : -1, z.EventId, z.StringParam);
+                        }
+                    }
+                }
+
+                return (LRESULT)0;
+            }
+
+            case PInvoke.WM_TIMER:
+                if (wParam.Value == TimerIdIdleReleaseGpu)
+                {
+                    PInvoke.KillTimer(hwnd, TimerIdIdleReleaseGpu);
+                    if (!self.IsVisible)
+                    {
+                        self.ReleaseRenderTarget();
+                    }
+
+                    return (LRESULT)0;
+                }
+
+                break;
+
+            case PInvoke.WM_KEYDOWN:
+                if (wParam.Value == (nuint)Windows.Win32.UI.Input.KeyboardAndMouse.VIRTUAL_KEY.VK_ESCAPE)
+                {
+                    if (self._currentPage != FlyoutPage.List)
+                    {
+                        self._callbacks.OnFlyoutAction(FlyoutActionKind.BackToList, 0, default, null);
+                    }
+                    else
+                    {
+                        self.Hide();
+                    }
+
+                    return (LRESULT)0;
+                }
+
+                break;
+
+            case PInvoke.WM_ACTIVATE:
+                ushort activeState = WindowHelpers.LowWord(wParam.Value);
+                if (activeState == PInvoke.WA_INACTIVE)
+                {
+                    // Do not close if focus transferred to child EDIT control
+                    if ((void*)lParam.Value != self._titleEditHwnd.Value)
+                    {
+                        self.Hide();
+                    }
+                }
+
+                return (LRESULT)0;
+        }
+
+        return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    private static bool IsStepperAction(FlyoutActionKind action) => action is
+        FlyoutActionKind.StepYear
+        or FlyoutActionKind.StepMonth
+        or FlyoutActionKind.StepDay
+        or FlyoutActionKind.StepHour
+        or FlyoutActionKind.StepMinute
+        or FlyoutActionKind.StepWarningDays
+        or FlyoutActionKind.StepCustomOffset;
+
+    private int FindHitZoneIndex(float x, float y)
+    {
+        for (int i = 0; i < _hitZones.Count; i++)
+        {
+            if (FlyoutRenderer.HitTest(_hitZones[i].Bounds, x, y))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+
+        if (_hwndRt != null)
+        {
+            _hwndRt->Release();
+            _hwndRt = null;
+        }
+
+        if (_editBgBrush != default)
+        {
+            PInvoke.DeleteObject(_editBgBrush);
+            _editBgBrush = default;
+        }
+
+        _editFont?.Dispose();
+        _editFont = null;
+
+        if (_hwnd != default)
+        {
+            PInvoke.DestroyWindow(_hwnd);
+            _hwnd = default;
+        }
+
+        if (_selfHandle.IsAllocated)
+        {
+            _selfHandle.Free();
+        }
+    }
+}

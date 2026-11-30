@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TaskbarCountdown.Core/TaskbarCountdown.Core.csproj" />
+    <Project Path="src/TaskbarCountdown.Interop/TaskbarCountdown.Interop.csproj" />
+    <Project Path="src/TaskbarCountdown.Rendering/TaskbarCountdown.Rendering.csproj" />
+    <Project Path="src/TaskbarCountdown.App/TaskbarCountdown.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TaskbarCountdown.Core.Tests/TaskbarCountdown.Core.Tests.csproj" />
+  </Folder>
+</Solution>
