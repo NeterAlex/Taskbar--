@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version increment level"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next semantic version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tags = git tag --list "v*" --sort=-v:refname
+          $latest = $tags | Where-Object { $_ -match '^v(\d+)\.(\d+)\.(\d+)$' } | Select-Object -First 1
+
+          if (-not $latest) {
+            $major = 0
+            $minor = 1
+            $patch = 0
+          } else {
+            $null = $latest -match '^v(\d+)\.(\d+)\.(\d+)$'
+            $major = [int]$Matches[1]
+            $minor = [int]$Matches[2]
+            $patch = [int]$Matches[3]
+
+            $bump = if ($env:INPUT_BUMP) { $env:INPUT_BUMP } else { "patch" }
+            if ($bump -eq "patch" -and -not $env:INPUT_BUMP) {
+              $msg = git log -1 --pretty=%B
+              if ($msg -match '\[major\]') {
+                $bump = "major"
+              } elseif ($msg -match '\[minor\]') {
+                $bump = "minor"
+              }
+            }
+
+            switch ($bump) {
+              "major" { $major++; $minor = 0; $patch = 0 }
+              "minor" { $minor++; $patch = 0 }
+              default { $patch++ }
+            }
+          }
+
+          $version = "$major.$minor.$patch"
+          $tag = "v$version"
+          if (git tag --list $tag) {
+            throw "Tag $tag already exists."
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved release version: $tag"
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Build (Release)
+        shell: pwsh
+        run: dotnet build TaskbarCountdown.slnx -c Release -warnaserror -p:Version=${{ steps.ver.outputs.version }}
+
+      - name: Test
+        shell: pwsh
+        run: dotnet test TaskbarCountdown.slnx -c Release --no-build --verbosity normal
+
+      - name: Publish NativeAOT (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish src/TaskbarCountdown.App/TaskbarCountdown.App.csproj `
+            -c Release -r win-x64 `
+            -p:Version=${{ steps.ver.outputs.version }} `
+            -o "${{ runner.temp }}/publish"
+
+      - name: Package & checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $pubExe = "${{ runner.temp }}/publish/TaskbarCountdown.exe"
+          if (-not (Test-Path $pubExe)) {
+            throw "Published binary not found at $pubExe"
+          }
+
+          $verInfo = (Get-Item $pubExe).VersionInfo
+          Write-Host ("Embedded FileVersion={0}, ProductVersion={1}" -f $verInfo.FileVersion, $verInfo.ProductVersion)
+
+          $distDir = "${{ runner.temp }}/dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          $standaloneExe = Join-Path $distDir "TaskbarCountdown-$tag-win-x64.exe"
+          $zipPath = Join-Path $distDir "TaskbarCountdown-$tag-win-x64.zip"
+          Copy-Item $pubExe $standaloneExe
+          Compress-Archive -Path $pubExe -DestinationPath $zipPath
+
+          $checksumLines = foreach ($artifact in @($standaloneExe, $zipPath)) {
+            $hash = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path $artifact -Leaf)"
+          }
+          $checksumLines | Set-Content -Path (Join-Path $distDir "checksums.sha256") -Encoding utf8NoBOM
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ runner.temp }}/dist/TaskbarCountdown-${{ steps.ver.outputs.tag }}-win-x64.zip
+            ${{ runner.temp }}/dist/TaskbarCountdown-${{ steps.ver.outputs.tag }}-win-x64.exe
+            ${{ runner.temp }}/dist/checksums.sha256

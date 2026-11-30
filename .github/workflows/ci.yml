@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Build (Release)
+        shell: pwsh
+        run: dotnet build TaskbarCountdown.slnx -c Release -warnaserror
+
+      - name: Test
+        shell: pwsh
+        run: dotnet test TaskbarCountdown.slnx -c Release --no-build --verbosity normal
+
+      - name: Verify NativeAOT publish (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish src/TaskbarCountdown.App/TaskbarCountdown.App.csproj `
+            -c Release -r win-x64 `
+            -o "${{ runner.temp }}/ci-publish"
