@@ -1,3 +1,4 @@
+using TaskbarCountdown.Core.Calendar;
 using TaskbarCountdown.Core.Models;
 using Windows.Win32.Graphics.Direct2D;
 using Windows.Win32.Graphics.Direct2D.Common;
@@ -40,8 +41,8 @@ internal sealed unsafe class HoverTooltipRenderer(D2DRenderContext context)
             float pad = 11f * s;
 
             var card = new D2D_RECT_F { left = 0.5f, top = 0.5f, right = widthPx - 0.5f, bottom = heightPx - 0.5f };
-            D2DRenderContext.FillRoundedRect(rt, card, 6f * s, palette.FlyoutSurfaceBg);
-            D2DRenderContext.DrawRoundedRect(rt, card, 6f * s, palette.FlyoutBorder, 1f);
+            D2DRenderContext.FillRoundedRect(rt, card, 8f * s, palette.FlyoutSurfaceBg);
+            D2DRenderContext.DrawRoundedRect(rt, card, 8f * s, palette.FlyoutBorder, 1f);
 
             IDWriteTextFormat* titleFmt = context.GetOrCreateTextFormat(12.5f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_SEMI_BOLD);
             IDWriteTextFormat* subFmt = context.GetOrCreateTextFormat(11f * s);
@@ -49,27 +50,28 @@ internal sealed unsafe class HoverTooltipRenderer(D2DRenderContext context)
 
             if (active is null)
             {
-                context.DrawText(rt, "暂无倒数日", titleFmt, new D2D_RECT_F { left = pad, top = 10f * s, right = widthPx - pad, bottom = 30f * s }, palette.PrimaryText);
-                context.DrawText(rt, "点击微件添加新日程", subFmt, new D2D_RECT_F { left = pad, top = 30f * s, right = widthPx - pad, bottom = 46f * s }, palette.SecondaryText);
+                context.DrawText(rt, "暂无日程", titleFmt, new D2D_RECT_F { left = pad, top = 10f * s, right = widthPx - pad, bottom = 30f * s }, palette.PrimaryText);
+                context.DrawText(rt, "点击或按 Ctrl+Alt+D 添加", subFmt, new D2D_RECT_F { left = pad, top = 30f * s, right = widthPx - pad, bottom = 46f * s }, palette.SecondaryText);
                 return;
             }
 
-            var (iconKind, title, numText, unitText, statusFg, statusBg, _) = TaskbarWidgetRenderer.ExtractDisplayParts(active, palette);
-            string subDate = active.Value switch
-            {
-                UpcomingCountdown u => $"{u.SecondaryDateLabel} · 剩 {Math.Max(1, (int)Math.Ceiling(u.RemainingTimeSpan.TotalHours))} 小时",
-                TodayCountdown t => $"{t.SecondaryDateLabel}",
-                OverdueCountdown o => $"{o.SecondaryDateLabel}",
-                _ => ""
-            };
+            var (iconKind, title, numText, unitText, statusFg, statusBg, urgency) = TaskbarWidgetRenderer.ExtractDisplayParts(active, palette);
+            string subDate = FormatTooltipSubtitle(active);
 
-            VectorIcons.Draw(context, rt, iconKind, pad, 12f * s, 13.5f * s, statusFg, s);
+            VectorIcons.Draw(context, rt, iconKind, pad, 12f * s, 13.5f * s, urgency == UrgencyLevel.Normal ? palette.SecondaryText : statusFg, s);
 
             string badgeFull = string.IsNullOrEmpty(unitText) ? numText : $"{numText} {unitText}";
-            float badgeW = Math.Max(42f * s, context.MeasureTextWidth(badgeFull, badgeFmt) + 12f * s);
+            float badgeW = context.MeasureTextWidth(badgeFull, badgeFmt, tabularFigures: true) + (urgency == UrgencyLevel.Normal ? 4f * s : 12f * s);
             var badgeRect = new D2D_RECT_F { left = widthPx - pad - badgeW, top = 10f * s, right = widthPx - pad, bottom = 30f * s };
-            D2DRenderContext.FillRoundedRect(rt, badgeRect, 4f * s, statusBg);
-            context.DrawText(rt, badgeFull, badgeFmt, badgeRect, statusFg);
+            if (urgency != UrgencyLevel.Normal)
+            {
+                D2DRenderContext.FillRoundedRect(rt, badgeRect, 4f * s, statusBg);
+            }
+
+            D2D1_COLOR_F badgeFg = urgency == UrgencyLevel.Normal && active.Value is not OverdueCountdown
+                ? palette.PrimaryText
+                : statusFg;
+            context.DrawText(rt, badgeFull, badgeFmt, badgeRect, badgeFg, tabularFigures: true);
 
             context.DrawText(rt, title, titleFmt, new D2D_RECT_F { left = pad + 18f * s, top = 9f * s, right = badgeRect.left - 6f * s, bottom = 29f * s }, palette.PrimaryText);
             context.DrawText(rt, subDate, subFmt, new D2D_RECT_F { left = pad, top = 34f * s, right = widthPx - pad, bottom = 52f * s }, palette.SecondaryText);
@@ -92,17 +94,30 @@ internal sealed unsafe class HoverTooltipRenderer(D2DRenderContext context)
                 float rowY = lineY + 6f * s;
                 foreach (CountdownEvaluation extra in extras)
                 {
-                    var (_, eTitle, eNum, eUnit, eFg, _, _) = TaskbarWidgetRenderer.ExtractDisplayParts(extra, palette);
-                    string eBadge = string.IsNullOrEmpty(eUnit) ? eNum : $"{eNum}{eUnit}";
-                    float eBadgeW = Math.Max(34f * s, context.MeasureTextWidth(eBadge, subFmt) + 4f * s);
+                    var (_, eTitle, eNum, eUnit, eFg, _, eUrgency) = TaskbarWidgetRenderer.ExtractDisplayParts(extra, palette);
+                    string eBadge = string.IsNullOrEmpty(eUnit) ? eNum : $"{eNum} {eUnit}";
+                    float eBadgeW = Math.Max(34f * s, context.MeasureTextWidth(eBadge, subFmt, tabularFigures: true) + 4f * s);
                     context.DrawText(rt, eTitle, subFmt, new D2D_RECT_F { left = pad, top = rowY, right = widthPx - pad - eBadgeW - 4f * s, bottom = rowY + 20f * s }, palette.SecondaryText);
                     IDWriteTextFormat* rightFmt = context.GetOrCreateTextFormat(11f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_TRAILING);
-                    context.DrawText(rt, eBadge, rightFmt, new D2D_RECT_F { left = widthPx - pad - eBadgeW, top = rowY, right = widthPx - pad, bottom = rowY + 20f * s }, eFg);
+                    D2D1_COLOR_F eTextFg = eUrgency == UrgencyLevel.Normal ? palette.SecondaryText : eFg;
+                    context.DrawText(rt, eBadge, rightFmt, new D2D_RECT_F { left = widthPx - pad - eBadgeW, top = rowY, right = widthPx - pad, bottom = rowY + 20f * s }, eTextFg, tabularFigures: true);
                     rowY += 22f * s;
                 }
             }
         });
     }
+
+    private static string FormatTooltipSubtitle(CountdownEvaluation? eval) => eval?.Value switch
+    {
+        UpcomingCountdown u when u.RemainingTimeSpan.TotalHours <= 48 =>
+            $"{u.SecondaryDateLabel} · 约 {Math.Max(1, (int)Math.Ceiling(u.RemainingTimeSpan.TotalHours))} 小时",
+        UpcomingCountdown u when u.TargetDate.Year is >= ChineseLunarCalendar.MinYear and <= ChineseLunarCalendar.MaxYear =>
+            $"{u.SecondaryDateLabel} · 农历{ChineseLunarCalendar.FromSolar(u.TargetDate).FormatChinese()}",
+        UpcomingCountdown u => u.SecondaryDateLabel,
+        TodayCountdown t => t.SecondaryDateLabel,
+        OverdueCountdown o => o.SecondaryDateLabel,
+        _ => ""
+    };
 
     private static Guid? GetId(CountdownEvaluation? eval) => eval?.Value switch
     {

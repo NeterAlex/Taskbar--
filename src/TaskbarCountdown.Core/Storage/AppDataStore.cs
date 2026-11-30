@@ -140,6 +140,18 @@ public sealed class AppDataStore
         return JsonSerializer.Deserialize(zstdStream, AppJsonContext.Default.AppStateDocument);
     }
 
+    public static void ExportAnyFormat(AppStateDocument document, string destinationPath)
+    {
+        if (destinationPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(document, AppJsonContext.Default.AppStateDocument);
+            File.WriteAllBytes(destinationPath, jsonBytes);
+            return;
+        }
+
+        ExportCompressedBackup(document, destinationPath);
+    }
+
     public static AppStateDocument? ImportBackupAnyFormat(string sourcePath)
     {
         if (sourcePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))

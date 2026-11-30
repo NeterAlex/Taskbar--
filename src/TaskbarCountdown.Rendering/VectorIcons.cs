@@ -125,10 +125,10 @@ internal static unsafe class VectorIcons
 
                 case VectorIconKind.RepeatCycle:
                 {
-                    var arc1 = new D2D1_ELLIPSE { point = Pt(left, top, u, 8f, 8f), radiusX = 5.2f * u, radiusY = 5.2f * u };
-                    rt->DrawEllipse(&arc1, b, sw, ss);
-                    var dot = new D2D1_ELLIPSE { point = Pt(left, top, u, 8f, 8f), radiusX = 1.3f * u, radiusY = 1.3f * u };
-                    rt->FillEllipse(&dot, b);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(3.2f, 7.0f), (3.2f, 4.2f), (11.8f, 4.2f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(9.8f, 2.3f), (12.1f, 4.2f), (9.8f, 6.1f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(12.8f, 9.0f), (12.8f, 11.8f), (4.2f, 11.8f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(6.2f, 9.9f), (3.9f, 11.8f), (6.2f, 13.7f)]);
                     break;
                 }
 

@@ -21,6 +21,7 @@ internal sealed unsafe class D2DRenderContext : IDisposable
     private IDWriteFactory* _dwriteFactory;
     private ID2D1DCRenderTarget* _dcTarget;
     private ID2D1StrokeStyle* _roundStrokeStyle;
+    private IDWriteTypography* _tabularTypography;
 
     private HBITMAP _cachedBitmap;
     private HDC _cachedMemDc;
@@ -77,6 +78,18 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         ID2D1StrokeStyle* strokeStyle = null;
         _d2dFactory->CreateStrokeStyle(&strokeProps, null, 0, &strokeStyle);
         _roundStrokeStyle = strokeStyle;
+
+        IDWriteTypography* typo = null;
+        _dwriteFactory->CreateTypography(&typo);
+        if (typo != null)
+        {
+            typo->AddFontFeature(new DWRITE_FONT_FEATURE
+            {
+                nameTag = DWRITE_FONT_FEATURE_TAG.DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter = 1
+            });
+            _tabularTypography = typo;
+        }
     }
 
     internal ID2D1Factory* D2DFactory => _d2dFactory;
@@ -184,7 +197,7 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         return rt;
     }
 
-    internal float MeasureTextWidth(string text, IDWriteTextFormat* format, float maxWidth = 2000f, float maxHeight = 200f)
+    internal float MeasureTextWidth(string text, IDWriteTextFormat* format, float maxWidth = 2000f, float maxHeight = 200f, bool tabularFigures = false)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -199,6 +212,11 @@ internal sealed unsafe class D2DRenderContext : IDisposable
 
         try
         {
+            if (tabularFigures && _tabularTypography != null)
+            {
+                layout->SetTypography(_tabularTypography, new DWRITE_TEXT_RANGE { startPosition = 0, length = (uint)text.Length });
+            }
+
             DWRITE_TEXT_METRICS metrics = default;
             layout->GetMetrics(&metrics);
             return metrics.widthIncludingTrailingWhitespace;
@@ -290,7 +308,7 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         }
     }
 
-    internal void DrawText(ID2D1RenderTarget* rt, string text, IDWriteTextFormat* format, D2D_RECT_F rect, D2D1_COLOR_F color)
+    internal void DrawText(ID2D1RenderTarget* rt, string text, IDWriteTextFormat* format, D2D_RECT_F rect, D2D1_COLOR_F color, bool tabularFigures = false)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -307,6 +325,11 @@ internal sealed unsafe class D2DRenderContext : IDisposable
                 Math.Max(1f, rect.right - rect.left),
                 Math.Max(1f, rect.bottom - rect.top),
                 &layout);
+        }
+
+        if (tabularFigures && _tabularTypography != null)
+        {
+            layout->SetTypography(_tabularTypography, new DWRITE_TEXT_RANGE { startPosition = 0, length = (uint)text.Length });
         }
 
         ID2D1SolidColorBrush* brush = null;
@@ -453,6 +476,12 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         }
 
         _textFormatCache.Clear();
+
+        if (_tabularTypography != null)
+        {
+            _tabularTypography->Release();
+            _tabularTypography = null;
+        }
 
         if (_roundStrokeStyle != null)
         {

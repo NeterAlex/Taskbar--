@@ -12,6 +12,9 @@ internal readonly record struct ThemeColors(
     D2D1_COLOR_F PrimaryText,
     D2D1_COLOR_F SecondaryText,
     D2D1_COLOR_F MutedText,
+    D2D1_COLOR_F WindowCanvasBg,
+    D2D1_COLOR_F CardBg,
+    D2D1_COLOR_F CardBorder,
     D2D1_COLOR_F FlyoutSurfaceBg,
     D2D1_COLOR_F FlyoutChromeBg,
     D2D1_COLOR_F FlyoutBorder,
@@ -19,8 +22,13 @@ internal readonly record struct ThemeColors(
     D2D1_COLOR_F FlyoutRowSelectedBg,
     D2D1_COLOR_F ControlSurfaceBg,
     D2D1_COLOR_F ControlHoverBg,
+    D2D1_COLOR_F ControlBorder,
+    D2D1_COLOR_F ControlBottomBorder,
+    D2D1_COLOR_F SwitchOffStroke,
+    D2D1_COLOR_F SwitchOffThumb,
     D2D1_COLOR_F Divider,
     D2D1_COLOR_F Accent,
+    D2D1_COLOR_F AccentHover,
     D2D1_COLOR_F AccentSoftBg,
     D2D1_COLOR_F NeutralBadgeBg,
     D2D1_COLOR_F NeutralBadgeFg,
@@ -33,74 +41,125 @@ internal readonly record struct ThemeColors(
     D2D1_COLOR_F BadgeTextOnAccent);
 
 /// <summary>
-/// Precision Flat Utility palette modeled after dbx desktop style:
-/// crisp white/slate surfaces, 1px hairline borders, monochrome hierarchy, and low-saturation semantic pills.
+/// WinUI 3 (Fluent Design System 2) Light/Dark theme tokens with adaptive Windows system accent colors,
+/// card elevation layers, control bevel borders, and Windows 11 taskbar hover surfaces.
 /// </summary>
 internal static class FluentThemePalette
 {
-    public static ThemeColors Create(bool isDark, uint systemAccentArgb)
+    public static ThemeColors Create(bool isDark, uint systemAccentArgb, bool useBackdrop = false)
     {
+        D2D1_COLOR_F accent = ResolveWinUi3Accent(systemAccentArgb, isDark);
+        D2D1_COLOR_F accentHover = WithAlpha(accent, isDark ? 0.90f : 0.88f);
+        float accentLum = (0.2126f * accent.r) + (0.7152f * accent.g) + (0.0722f * accent.b);
+        D2D1_COLOR_F textOnAccent = accentLum > 0.46f ? Rgb(0, 0, 0) : Rgb(255, 255, 255);
+
         if (isDark)
         {
             return new ThemeColors(
                 IsDark: true,
-                WidgetRestBg: Rgba(255, 255, 255, 0.02f),
-                WidgetHoverBg: Rgba(255, 255, 255, 0.075f),
-                WidgetPressedBg: Rgba(255, 255, 255, 0.045f),
-                WidgetHoverBorder: Rgba(255, 255, 255, 0.10f),
-                PrimaryText: Rgb(235, 237, 240),
-                SecondaryText: Rgb(142, 149, 162),
-                MutedText: Rgb(95, 102, 115),
-                FlyoutSurfaceBg: Rgb(24, 26, 31),
-                FlyoutChromeBg: Rgb(31, 34, 41),
-                FlyoutBorder: Rgb(46, 50, 59),
-                FlyoutRowHoverBg: Rgb(37, 41, 50),
-                FlyoutRowSelectedBg: Rgba(59, 130, 246, 0.11f),
-                ControlSurfaceBg: Rgb(35, 38, 46),
-                ControlHoverBg: Rgb(44, 48, 58),
-                Divider: Rgb(42, 46, 55),
-                Accent: Rgb(59, 130, 246),
-                AccentSoftBg: Rgba(59, 130, 246, 0.16f),
-                NeutralBadgeBg: Rgb(38, 42, 51),
-                NeutralBadgeFg: Rgb(208, 213, 221),
-                Warning: Rgb(245, 158, 11),
-                WarningSoftBg: Rgba(245, 158, 11, 0.15f),
-                Today: Rgb(74, 222, 128),
-                TodaySoftBg: Rgba(34, 197, 94, 0.15f),
-                Overdue: Rgb(248, 113, 113),
-                OverdueSoftBg: Rgba(239, 68, 68, 0.15f),
-                BadgeTextOnAccent: Rgb(255, 255, 255));
+                WidgetRestBg: Rgba(255, 255, 255, 0.0f),
+                WidgetHoverBg: Rgba(255, 255, 255, 0.082f),
+                WidgetPressedBg: Rgba(255, 255, 255, 0.048f),
+                WidgetHoverBorder: Rgba(255, 255, 255, 0.075f),
+                PrimaryText: Rgb(255, 255, 255),
+                SecondaryText: Rgba(255, 255, 255, 0.786f),
+                MutedText: Rgba(255, 255, 255, 0.544f),
+                WindowCanvasBg: useBackdrop ? Rgba(0, 0, 0, 0.0f) : Rgb(32, 32, 32),
+                CardBg: useBackdrop ? Rgba(255, 255, 255, 0.058f) : Rgb(43, 43, 43),
+                CardBorder: Rgba(255, 255, 255, 0.068f),
+                FlyoutSurfaceBg: useBackdrop ? Rgba(44, 44, 44, 0.94f) : Rgb(44, 44, 44),
+                FlyoutChromeBg: useBackdrop ? Rgba(255, 255, 255, 0.045f) : Rgb(38, 38, 38),
+                FlyoutBorder: Rgba(255, 255, 255, 0.085f),
+                FlyoutRowHoverBg: useBackdrop ? Rgba(255, 255, 255, 0.075f) : Rgba(255, 255, 255, 0.0605f),
+                FlyoutRowSelectedBg: useBackdrop ? Rgba(255, 255, 255, 0.055f) : Rgba(255, 255, 255, 0.045f),
+                ControlSurfaceBg: Rgb(50, 50, 50),        // Opaque for seamless child GDI Edit brush
+                ControlHoverBg: Rgb(58, 58, 58),
+                ControlBorder: Rgba(255, 255, 255, 0.07f),
+                ControlBottomBorder: Rgba(255, 255, 255, 0.11f),
+                SwitchOffStroke: Rgba(255, 255, 255, 0.544f),
+                SwitchOffThumb: Rgba(255, 255, 255, 0.786f),
+                Divider: Rgba(255, 255, 255, 0.0837f),
+                Accent: accent,
+                AccentHover: accentHover,
+                AccentSoftBg: WithAlpha(accent, 0.17f),
+                NeutralBadgeBg: Rgb(50, 50, 52),
+                NeutralBadgeFg: Rgba(255, 255, 255, 0.85f),
+                Warning: Rgb(252, 225, 0),
+                WarningSoftBg: Rgba(252, 225, 0, 0.13f),
+                Today: Rgb(108, 203, 95),
+                TodaySoftBg: Rgba(108, 203, 95, 0.14f),
+                Overdue: Rgb(255, 153, 164),
+                OverdueSoftBg: Rgba(255, 153, 164, 0.14f),
+                BadgeTextOnAccent: textOnAccent);
         }
 
-        _ = systemAccentArgb;
         return new ThemeColors(
             IsDark: false,
-            WidgetRestBg: Rgba(0, 0, 0, 0.02f),
-            WidgetHoverBg: Rgba(0, 0, 0, 0.055f),
-            WidgetPressedBg: Rgba(0, 0, 0, 0.085f),
-            WidgetHoverBorder: Rgba(0, 0, 0, 0.09f),
-            PrimaryText: Rgb(24, 26, 31),
-            SecondaryText: Rgb(102, 112, 133),
-            MutedText: Rgb(152, 162, 179),
-            FlyoutSurfaceBg: Rgb(255, 255, 255),
-            FlyoutChromeBg: Rgb(247, 248, 250),
-            FlyoutBorder: Rgb(228, 231, 236),
-            FlyoutRowHoverBg: Rgb(243, 245, 248),
-            FlyoutRowSelectedBg: Rgb(239, 244, 255),
+            WidgetRestBg: Rgba(0, 0, 0, 0.0f),
+            WidgetHoverBg: Rgba(255, 255, 255, 0.58f),
+            WidgetPressedBg: Rgba(255, 255, 255, 0.36f),
+            WidgetHoverBorder: Rgba(0, 0, 0, 0.055f),
+            PrimaryText: Rgba(0, 0, 0, 0.896f),
+            SecondaryText: Rgba(0, 0, 0, 0.606f),
+            MutedText: Rgba(0, 0, 0, 0.446f),
+            WindowCanvasBg: useBackdrop ? Rgba(0, 0, 0, 0.0f) : Rgb(243, 243, 243),
+            CardBg: useBackdrop ? Rgba(255, 255, 255, 0.72f) : Rgb(251, 251, 251),
+            CardBorder: Rgba(0, 0, 0, 0.062f),
+            FlyoutSurfaceBg: useBackdrop ? Rgba(252, 252, 252, 0.95f) : Rgb(252, 252, 252),
+            FlyoutChromeBg: useBackdrop ? Rgba(0, 0, 0, 0.036f) : Rgb(245, 245, 245),
+            FlyoutBorder: Rgba(0, 0, 0, 0.08f),
+            FlyoutRowHoverBg: useBackdrop ? Rgba(0, 0, 0, 0.048f) : Rgba(0, 0, 0, 0.0373f),
+            FlyoutRowSelectedBg: useBackdrop ? Rgba(0, 0, 0, 0.030f) : Rgba(0, 0, 0, 0.025f),
             ControlSurfaceBg: Rgb(255, 255, 255),
-            ControlHoverBg: Rgb(242, 244, 247),
-            Divider: Rgb(234, 236, 240),
-            Accent: Rgb(37, 99, 235),
-            AccentSoftBg: Rgb(238, 244, 255),
-            NeutralBadgeBg: Rgb(242, 244, 247),
-            NeutralBadgeFg: Rgb(52, 64, 84),
-            Warning: Rgb(180, 83, 9),
-            WarningSoftBg: Rgb(254, 243, 199),
-            Today: Rgb(30, 126, 69),
-            TodaySoftBg: Rgb(232, 245, 236),
-            Overdue: Rgb(180, 35, 24),
-            OverdueSoftBg: Rgb(254, 228, 226),
-            BadgeTextOnAccent: Rgb(255, 255, 255));
+            ControlHoverBg: Rgb(247, 247, 247),
+            ControlBorder: Rgba(0, 0, 0, 0.058f),
+            ControlBottomBorder: Rgba(0, 0, 0, 0.162f),
+            SwitchOffStroke: Rgba(0, 0, 0, 0.446f),
+            SwitchOffThumb: Rgba(0, 0, 0, 0.606f),
+            Divider: Rgba(0, 0, 0, 0.058f),
+            Accent: accent,
+            AccentHover: accentHover,
+            AccentSoftBg: WithAlpha(accent, 0.10f),
+            NeutralBadgeBg: Rgb(238, 238, 240),
+            NeutralBadgeFg: Rgba(0, 0, 0, 0.80f),
+            Warning: Rgb(157, 93, 0),
+            WarningSoftBg: Rgb(255, 244, 206),
+            Today: Rgb(15, 123, 15),
+            TodaySoftBg: Rgb(223, 246, 221),
+            Overdue: Rgb(196, 43, 28),
+            OverdueSoftBg: Rgb(253, 231, 233),
+            BadgeTextOnAccent: textOnAccent);
+    }
+
+    private static D2D1_COLOR_F ResolveWinUi3Accent(uint argb, bool isDark)
+    {
+        if ((argb & 0x00FFFFFFu) == 0)
+        {
+            argb = 0xFF0078D4u;
+        }
+
+        float r = ((argb >> 16) & 0xFFu) / 255f;
+        float g = ((argb >> 8) & 0xFFu) / 255f;
+        float b = (argb & 0xFFu) / 255f;
+
+        if (isDark)
+        {
+            // Approximate SystemAccentColorLight2 (brightened for dark surfaces + dark foreground text)
+            r += (1f - r) * 0.36f;
+            g += (1f - g) * 0.36f;
+            b += (1f - b) * 0.36f;
+        }
+        else
+        {
+            // Approximate SystemAccentColorDark1 (rich contrast on light surfaces + white foreground text)
+            float lum = (0.2126f * r) + (0.7152f * g) + (0.0722f * b);
+            float factor = lum > 0.55f ? 0.72f : 0.88f;
+            r *= factor;
+            g *= factor;
+            b *= factor;
+        }
+
+        return new D2D1_COLOR_F { r = r, g = g, b = b, a = 1.0f };
     }
 
     public static D2D1_COLOR_F ResolveEventDotColor(AccentPreset preset, ThemeColors palette) => preset switch

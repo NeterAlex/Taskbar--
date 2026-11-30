@@ -36,7 +36,7 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
 
         float iconW = 14f * scale;
         float titleW = Math.Clamp(context.MeasureTextWidth(title, titleFmt), 24f * scale, 136f * scale);
-        float valueW = context.MeasureTextWidth(numText, numFmt) +
+        float valueW = context.MeasureTextWidth(numText, numFmt, tabularFigures: true) +
                        (string.IsNullOrEmpty(unitText) ? 0f : context.MeasureTextWidth(unitText, unitFmt) + 2f * scale);
         float badgePad = urgency == UrgencyLevel.Normal ? 4f * scale : 12f * scale;
 
@@ -87,10 +87,10 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
 
             float cursorX = padX + iconSize + (6f * input.DpiScale);
 
-            // 3. Measure right-side countdown value ("79" + "天" or pastel status chip)
+            // 3. Measure right-side countdown value ("79" + "天" or status chip)
             IDWriteTextFormat* numFmt = context.GetOrCreateTextFormat(12.5f * scale, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_SEMI_BOLD);
             IDWriteTextFormat* unitFmt = context.GetOrCreateTextFormat(11.5f * scale, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL);
-            float numW = context.MeasureTextWidth(numText, numFmt);
+            float numW = context.MeasureTextWidth(numText, numFmt, tabularFigures: true);
             float unitW = string.IsNullOrEmpty(unitText) ? 0f : context.MeasureTextWidth(unitText, unitFmt) + (1.5f * input.DpiScale);
             float combinedTextW = numW + unitW;
 
@@ -123,7 +123,8 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
                 numText,
                 numFmt,
                 new D2D_RECT_F { left = textStart, top = 0f, right = textStart + numW + 2f, bottom = height },
-                numColor);
+                numColor,
+                tabularFigures: true);
 
             if (!string.IsNullOrEmpty(unitText))
             {
@@ -148,28 +149,6 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
                     new D2D_RECT_F { left = cursorX, top = 0f, right = titleMaxRight, bottom = height },
                     palette.PrimaryText);
             }
-
-            // 5. Minimal micro-ticks at bottom only when hovered & multiple pinned events rotate
-            if (input.TotalPinnedCount > 1 && input.IsHovered)
-            {
-                int count = Math.Min(input.TotalPinnedCount, 5);
-                float tickW = 7f * input.DpiScale;
-                float gap = 3f * input.DpiScale;
-                float totalW = (count * tickW) + ((count - 1) * gap);
-                float startX = (width - totalW) / 2f;
-                float tickY = height - (3.5f * input.DpiScale);
-                for (int i = 0; i < count; i++)
-                {
-                    D2D1_COLOR_F c = i == input.ActiveIndex
-                        ? palette.Accent
-                        : FluentThemePalette.WithAlpha(palette.SecondaryText, 0.35f);
-                    D2DRenderContext.FillRoundedRect(
-                        rt,
-                        new D2D_RECT_F { left = startX + i * (tickW + gap), top = tickY, right = startX + i * (tickW + gap) + tickW, bottom = tickY + 1.5f * input.DpiScale },
-                        0.75f,
-                        c);
-                }
-            }
         });
     }
 
@@ -180,7 +159,7 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
         ThemeColors pal = palette ?? FluentThemePalette.Create(false, 0);
         if (evaluation is null)
         {
-            return (VectorIconKind.Calendar, "添加倒数日", "+ 新建", "", pal.Accent, pal.AccentSoftBg, UrgencyLevel.Normal);
+            return (VectorIconKind.Calendar, "倒数日", "新建", "", pal.Accent, pal.AccentSoftBg, UrgencyLevel.Normal);
         }
 
         return evaluation.Value switch
@@ -203,14 +182,23 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
                 pal.TodaySoftBg,
                 UrgencyLevel.Today),
 
-            OverdueCountdown o => (
-                ResolveIconForItem(o.Event),
-                o.Event.Title,
-                $"+{o.ElapsedDays}",
-                o.UnitLabel,
-                pal.Overdue,
-                pal.OverdueSoftBg,
-                UrgencyLevel.Overdue),
+            OverdueCountdown o => o.IsPositiveAnniversary
+                ? (
+                    ResolveIconForItem(o.Event),
+                    o.Event.Title,
+                    $"已 {o.ElapsedDays}",
+                    o.UnitLabel,
+                    o.Event.Accent == AccentPreset.System ? pal.Accent : FluentThemePalette.ResolveEventDotColor(o.Event.Accent, pal),
+                    pal.NeutralBadgeBg,
+                    UrgencyLevel.Normal)
+                : (
+                    ResolveIconForItem(o.Event),
+                    o.Event.Title,
+                    $"+{o.ElapsedDays}",
+                    o.UnitLabel,
+                    pal.Overdue,
+                    pal.OverdueSoftBg,
+                    UrgencyLevel.Overdue),
 
             _ => (VectorIconKind.Calendar, "倒数日", "0", "天", pal.SecondaryText, pal.NeutralBadgeBg, UrgencyLevel.Normal)
         };
@@ -227,10 +215,10 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
 
             if (t.RemainingTimeSpan.TotalHours >= 1)
             {
-                return $"{(int)t.RemainingTimeSpan.TotalHours}h{t.RemainingTimeSpan.Minutes:D2}m";
+                return $"{(int)t.RemainingTimeSpan.TotalHours}时{t.RemainingTimeSpan.Minutes:D2}分";
             }
 
-            return $"{Math.Max(1, (int)Math.Ceiling(t.RemainingTimeSpan.TotalMinutes))}m";
+            return $"{Math.Max(1, (int)Math.Ceiling(t.RemainingTimeSpan.TotalMinutes))}分";
         }
 
         return "今天";

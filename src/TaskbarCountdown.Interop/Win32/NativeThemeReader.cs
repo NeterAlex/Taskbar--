@@ -10,11 +10,13 @@ public readonly record struct SystemThemeSnapshot(
     bool IsTaskbarDark,
     bool IsAppsDark,
     uint AccentArgb,
-    bool IsTaskbarCentered);
+    bool IsTaskbarCentered,
+    bool TransparencyEnabled);
 
 public static class NativeThemeReader
 {
     private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    private const string ExplorerAccentKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
     private const string ExplorerAdvancedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AutoStartValueName = "TaskbarCountdown";
@@ -24,6 +26,8 @@ public static class NativeThemeReader
         bool systemLight = ReadDword(PersonalizeKey, "SystemUsesLightTheme", 0) != 0;
         bool appsLight = ReadDword(PersonalizeKey, "AppsUseLightTheme", 0) != 0;
         bool centered = ReadDword(ExplorerAdvancedKey, "TaskbarAl", 1) == 1;
+        bool transparencyEnabled = ReadDword(PersonalizeKey, "EnableTransparency", 1) != 0
+            && Environment.OSVersion.Version.Build >= 22621;
 
         bool isTaskbarDark = overrideMode switch
         {
@@ -39,16 +43,45 @@ public static class NativeThemeReader
             _ => !appsLight
         };
 
-        uint accent = 0xFF0078D4;
-        if (PInvoke.DwmGetColorizationColor(out uint colorization, out _).Succeeded)
-        {
-            accent = colorization | 0xFF000000u;
-        }
-
-        return new SystemThemeSnapshot(isTaskbarDark, isAppsDark, accent, centered);
+        uint accent = ReadWindowsAccentColor();
+        return new SystemThemeSnapshot(isTaskbarDark, isAppsDark, accent, centered, transparencyEnabled);
     }
 
-    public static unsafe void ApplyWin11PopupBackdrop(nint hwndPtr, bool isDark, bool useAcrylic = false)
+    public static bool IsBackdropEffective(BackdropMode mode, bool transparencyEnabled) =>
+        transparencyEnabled && mode != BackdropMode.Solid;
+
+    private static uint ReadWindowsAccentColor()
+    {
+        try
+        {
+            using RegistryKey? accentKey = Registry.CurrentUser.OpenSubKey(ExplorerAccentKey, writable: false);
+            if (accentKey?.GetValue("AccentColorMenu") is int rawSigned)
+            {
+                uint abgr = unchecked((uint)rawSigned);
+                uint r = abgr & 0xFFu;
+                uint g = (abgr >> 8) & 0xFFu;
+                uint b = (abgr >> 16) & 0xFFu;
+                return 0xFF000000u | (r << 16) | (g << 8) | b;
+            }
+        }
+        catch
+        {
+            // Fall through to DWM colorization
+        }
+
+        if (PInvoke.DwmGetColorizationColor(out uint colorization, out _).Succeeded)
+        {
+            return colorization | 0xFF000000u;
+        }
+
+        return 0xFF0078D4u;
+    }
+
+    public static unsafe void ApplyWin11PopupBackdrop(
+        nint hwndPtr,
+        bool isDark,
+        BackdropMode mode,
+        bool transparencyEnabled)
     {
         HWND hwnd = new((void*)hwndPtr);
         int darkVal = isDark ? 1 : 0;
@@ -65,9 +98,20 @@ public static class NativeThemeReader
             &corner,
             sizeof(int));
 
-        int backdrop = useAcrylic
-            ? (int)DWM_SYSTEMBACKDROP_TYPE.DWMSBT_TRANSIENTWINDOW
+        bool enableDwmBackdrop = IsBackdropEffective(mode, transparencyEnabled);
+        var margins = enableDwmBackdrop
+            ? new Windows.Win32.UI.Controls.MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 }
+            : default;
+        PInvoke.DwmExtendFrameIntoClientArea(hwnd, in margins);
+
+        int backdrop = enableDwmBackdrop
+            ? mode switch
+            {
+                BackdropMode.Mica => (int)DWM_SYSTEMBACKDROP_TYPE.DWMSBT_MAINWINDOW,
+                _ => (int)DWM_SYSTEMBACKDROP_TYPE.DWMSBT_TRANSIENTWINDOW
+            }
             : (int)DWM_SYSTEMBACKDROP_TYPE.DWMSBT_NONE;
+
         PInvoke.DwmSetWindowAttribute(
             hwnd,
             DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE,

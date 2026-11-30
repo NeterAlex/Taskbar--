@@ -28,6 +28,12 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private const uint CmdToggleAutoStart = 105;
     private const uint CmdExit = 106;
 
+    private const uint CmdRowTogglePin = 201;
+    private const uint CmdRowEdit = 202;
+    private const uint CmdRowMoveUp = 203;
+    private const uint CmdRowMoveDown = 204;
+    private const uint CmdRowDelete = 205;
+
     private static ushort _sCoordinatorAtom;
 
     private readonly AppDataStore _store;
@@ -58,6 +64,7 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private int _activePinnedIndex;
     private EventEditorDraft _draft;
     private string? _settingsToast;
+    private bool _advancedSettingsOpen;
     private bool _disposed;
 
     public AppCoordinator()
@@ -195,9 +202,14 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     public TaskbarSettings GetSettings() => _state.Settings;
     public EventEditorDraft GetDraft() => _draft;
     public string? GetSettingsToast() => _settingsToast;
+    public bool IsAdvancedSettingsOpen() => _advancedSettingsOpen;
+    public bool IsTransparencyEnabled() => _themeSnapshot.TransparencyEnabled;
 
     public ThemeColors GetCurrentTheme() =>
-        FluentThemePalette.Create(_themeSnapshot.IsTaskbarDark, _themeSnapshot.AccentArgb);
+        FluentThemePalette.Create(
+            _themeSnapshot.IsTaskbarDark,
+            _themeSnapshot.AccentArgb,
+            NativeThemeReader.IsBackdropEffective(_state.Settings.Backdrop, _themeSnapshot.TransparencyEnabled));
 
     private void RefreshAll(bool reprobeTaskbars)
     {
@@ -535,6 +547,87 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
         ShowContextMenu(screenX, screenY);
     }
 
+    public void OnListRowRightClicked(Guid eventId, int screenX, int screenY)
+    {
+        CountdownItem? item = _state.Events.FirstOrDefault(e => e.Id == eventId);
+        if (item is null)
+        {
+            return;
+        }
+
+        int visIdx = _allEvaluations.FindIndex(e => GetEventId(e) == eventId);
+        bool canMoveUp = visIdx > 0;
+        bool canMoveDown = visIdx >= 0 && visIdx < _allEvaluations.Count - 1;
+
+        HMENU menu = PInvoke.CreatePopupMenu();
+        if (menu == default)
+        {
+            return;
+        }
+
+        uint chosenCmd = 0;
+        try
+        {
+            MENU_ITEM_FLAGS pinFlags = MENU_ITEM_FLAGS.MF_STRING | (item.PinnedToTaskbar ? MENU_ITEM_FLAGS.MF_CHECKED : 0);
+            AppendMenuItem(menu, pinFlags, CmdRowTogglePin, "置顶到任务栏");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdRowEdit, "编辑...");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, null);
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING | (canMoveUp ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), CmdRowMoveUp, "上移");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING | (canMoveDown ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), CmdRowMoveDown, "下移");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, null);
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdRowDelete, "删除");
+
+            if (_flyout is not null)
+            {
+                _flyout.SuppressDeactivateHide = true;
+            }
+
+            try
+            {
+                HWND owner = _flyout is { IsVisible: true } ? new HWND((void*)_flyout.HwndPtr) : _coordinatorHwnd;
+                PInvoke.SetForegroundWindow(owner);
+                BOOL res = PInvoke.TrackPopupMenuEx(
+                    menu,
+                    (uint)(TRACK_POPUP_MENU_FLAGS.TPM_RIGHTBUTTON | TRACK_POPUP_MENU_FLAGS.TPM_TOPALIGN | TRACK_POPUP_MENU_FLAGS.TPM_RETURNCMD),
+                    screenX,
+                    screenY,
+                    owner,
+                    null);
+                chosenCmd = unchecked((uint)res.Value);
+            }
+            finally
+            {
+                if (_flyout is not null)
+                {
+                    _flyout.SuppressDeactivateHide = false;
+                }
+            }
+        }
+        finally
+        {
+            PInvoke.DestroyMenu(menu);
+        }
+
+        switch (chosenCmd)
+        {
+            case CmdRowTogglePin:
+                OnFlyoutAction(FlyoutActionKind.TogglePinEvent, 0, eventId, null);
+                break;
+            case CmdRowEdit:
+                OnFlyoutAction(FlyoutActionKind.EditEvent, 0, eventId, null);
+                break;
+            case CmdRowMoveUp:
+                OnFlyoutAction(FlyoutActionKind.MoveEventUp, 0, eventId, null);
+                break;
+            case CmdRowMoveDown:
+                OnFlyoutAction(FlyoutActionKind.MoveEventDown, 0, eventId, null);
+                break;
+            case CmdRowDelete:
+                OnFlyoutAction(FlyoutActionKind.DeleteEvent, 0, eventId, null);
+                break;
+        }
+    }
+
     private void ShowContextMenu(int screenX, int screenY)
     {
         HMENU menu = PInvoke.CreatePopupMenu();
@@ -545,18 +638,18 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
         try
         {
-            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdOpenFlyout, "打开倒数日面板");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdOpenFlyout, "打开面板");
             AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdNewEvent, "新建倒数日...");
             AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, null);
 
             MENU_ITEM_FLAGS compactFlags = MENU_ITEM_FLAGS.MF_STRING |
                 (_state.Settings.Compact == CompactMode.AlwaysCompact ? MENU_ITEM_FLAGS.MF_CHECKED : 0);
-            AppendMenuItem(menu, compactFlags, CmdToggleCompact, "紧凑模式");
-            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdRecalibrate, "重新校准任务栏位置");
+            AppendMenuItem(menu, compactFlags, CmdToggleCompact, "紧凑显示");
+            AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdRecalibrate, "刷新任务栏位置");
 
             MENU_ITEM_FLAGS autoFlags = MENU_ITEM_FLAGS.MF_STRING |
                 (_state.Settings.AutoStartWithWindows ? MENU_ITEM_FLAGS.MF_CHECKED : 0);
-            AppendMenuItem(menu, autoFlags, CmdToggleAutoStart, "开机自动启动");
+            AppendMenuItem(menu, autoFlags, CmdToggleAutoStart, "开机自启");
 
             AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, null);
             AppendMenuItem(menu, MENU_ITEM_FLAGS.MF_STRING, CmdExit, "退出");
@@ -617,6 +710,22 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 {
                     _activePinnedIndex = idx;
                     RefreshAll(reprobeTaskbars: false);
+                }
+                else
+                {
+                    int rawIdx = _state.Events.FindIndex(e => e.Id == eventId);
+                    if (rawIdx >= 0)
+                    {
+                        var updated = _state.Events.ToList();
+                        updated[rawIdx] = updated[rawIdx] with { PinnedToTaskbar = true };
+                        CommitState(_state with { Events = updated });
+                        int promotedIdx = _pinnedEvaluations.FindIndex(e => GetEventId(e) == eventId);
+                        if (promotedIdx >= 0)
+                        {
+                            _activePinnedIndex = promotedIdx;
+                            RefreshAll(reprobeTaskbars: false);
+                        }
+                    }
                 }
 
                 break;
@@ -753,6 +862,12 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
                 break;
 
+            case FlyoutActionKind.ApplyQuickTime:
+                _draft.Hour = Math.Clamp(intParam / 100, 0, 23);
+                _draft.Minute = Math.Clamp(intParam % 100, 0, 59);
+                _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                break;
+
             case FlyoutActionKind.ToggleLeapMonth:
                 _draft.IsLeapMonth = !_draft.IsLeapMonth;
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
@@ -787,9 +902,12 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 break;
 
             case FlyoutActionKind.CycleOverdueBehavior:
-                _draft.OverdueBehavior = _draft.OverdueBehavior == OverdueBehavior.HideAfterTarget
-                    ? OverdueBehavior.ShowElapsedDays
-                    : OverdueBehavior.HideAfterTarget;
+                _draft.OverdueBehavior = _draft.OverdueBehavior switch
+                {
+                    OverdueBehavior.ShowElapsedDays => OverdueBehavior.CountUpAsAnniversary,
+                    OverdueBehavior.CountUpAsAnniversary => OverdueBehavior.HideAfterTarget,
+                    _ => OverdueBehavior.ShowElapsedDays
+                };
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
                 break;
 
@@ -801,6 +919,16 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
             case FlyoutActionKind.ToggleDraftPinned:
                 _draft.PinnedToTaskbar = !_draft.PinnedToTaskbar;
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                break;
+
+            case FlyoutActionKind.DeleteDraftEvent:
+                if (_draft.EditingEventId is { } delId)
+                {
+                    var updated = _state.Events.Where(e => e.Id != delId).ToList();
+                    CommitState(_state with { Events = updated });
+                }
+
+                _flyout?.SwitchPage(FlyoutPage.List, anchor, monitor, dpi);
                 break;
 
             case FlyoutActionKind.SaveDraft:
@@ -833,6 +961,18 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 break;
             }
 
+            case FlyoutActionKind.CycleBackdropMode:
+            {
+                BackdropMode next = (BackdropMode)(((int)_state.Settings.Backdrop + 1) % 3);
+                CommitState(_state with { Settings = _state.Settings with { Backdrop = next } });
+                break;
+            }
+
+            case FlyoutActionKind.ToggleAdvancedSettings:
+                _advancedSettingsOpen = !_advancedSettingsOpen;
+                _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                break;
+
             case FlyoutActionKind.ToggleCompatibilityTopMost:
                 CommitState(_state with { Settings = _state.Settings with { CompatibilityTopMostMode = !_state.Settings.CompatibilityTopMostMode } });
                 break;
@@ -863,7 +1003,7 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 CommitState(_state with { Settings = _state.Settings with { EnableGlobalHotkey = next } });
                 bool registered = SyncGlobalHotkey();
                 _settingsToast = next
-                    ? (registered ? "已启用全局快捷键 Ctrl+Alt+D" : "Ctrl+Alt+D 已被其他程序占用")
+                    ? (registered ? "已启用 Ctrl+Alt+D" : "快捷键 Ctrl+Alt+D 已被占用")
                     : "已禁用全局快捷键";
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
                 break;
@@ -881,14 +1021,32 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                     Holidays = merged,
                     Settings = _state.Settings with { BuiltInHolidayYear = Core.Calendar.BuiltInHolidayPresets.SupportedPresetYear }
                 });
-                _settingsToast = $"已同步 {Core.Calendar.BuiltInHolidayPresets.SupportedPresetYear} 年节假日与调休（共 {merged.StatutoryHolidays.Count} 天）";
+                _settingsToast = $"已同步 {Core.Calendar.BuiltInHolidayPresets.SupportedPresetYear} 年节假日";
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
                 break;
             }
 
             case FlyoutActionKind.ImportBackup:
             {
-                string? selectedPath = NativeFileDialog.OpenBackupFile((nint)_coordinatorHwnd.Value);
+                string? selectedPath;
+                if (_flyout is not null)
+                {
+                    _flyout.SuppressDeactivateHide = true;
+                }
+
+                try
+                {
+                    nint owner = _flyout is { IsVisible: true } ? _flyout.HwndPtr : (nint)_coordinatorHwnd.Value;
+                    selectedPath = NativeFileDialog.OpenBackupFile(owner);
+                }
+                finally
+                {
+                    if (_flyout is not null)
+                    {
+                        _flyout.SuppressDeactivateHide = false;
+                    }
+                }
+
                 if (!string.IsNullOrEmpty(selectedPath))
                 {
                     AppStateDocument? imported = AppDataStore.ImportBackupAnyFormat(selectedPath);
@@ -896,11 +1054,11 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                     {
                         CommitState(imported);
                         SyncGlobalHotkey();
-                        _settingsToast = $"已导入 {imported.Events.Count} 条倒数日记录";
+                        _settingsToast = $"已导入 {imported.Events.Count} 条日程";
                     }
                     else
                     {
-                        _settingsToast = "导入失败：文件格式无效或已损坏";
+                        _settingsToast = "文件格式无效或读取失败";
                     }
 
                     _flyout?.RefreshVisuals(anchor, monitor, dpi);
@@ -911,12 +1069,33 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
             case FlyoutActionKind.ExportBackup:
             {
-                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                string fileName = $"TaskbarCountdown-Backup-{DateTime.Now:yyyyMMdd-HHmmss}.tpp.zst";
-                string fullPath = Path.Combine(desktop, fileName);
-                AppDataStore.ExportCompressedBackup(_state, fullPath);
-                _settingsToast = $"已导出压缩备份：{fileName}";
-                _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                string? selectedPath;
+                if (_flyout is not null)
+                {
+                    _flyout.SuppressDeactivateHide = true;
+                }
+
+                try
+                {
+                    nint owner = _flyout is { IsVisible: true } ? _flyout.HwndPtr : (nint)_coordinatorHwnd.Value;
+                    string defaultName = $"TaskbarCountdown-{DateTime.Now:yyyyMMdd}.tpp.zst";
+                    selectedPath = NativeFileDialog.SaveBackupFile(owner, defaultName);
+                }
+                finally
+                {
+                    if (_flyout is not null)
+                    {
+                        _flyout.SuppressDeactivateHide = false;
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(selectedPath))
+                {
+                    AppDataStore.ExportAnyFormat(_state, selectedPath);
+                    _settingsToast = $"已保存：{Path.GetFileName(selectedPath)}";
+                    _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                }
+
                 break;
             }
         }

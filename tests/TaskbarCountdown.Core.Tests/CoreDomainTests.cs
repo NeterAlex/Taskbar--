@@ -182,6 +182,25 @@ public sealed class CountdownCalculatorTests
         var hiddenEval = CountdownCalculator.Evaluate(item, new DateTime(2027, 5, 2, 9, 0, 0));
         Assert.True(hiddenEval is ArchivedCountdown);
     }
+
+    [Fact]
+    public void EvaluateCountUpAsAnniversaryMarksPositiveCountUpWithoutRedOverdue()
+    {
+        var item = new CountdownItem
+        {
+            Title = "Anniversary",
+            Rule = new OnceRule(new DateOnly(2026, 1, 1)),
+            OverdueBehavior = OverdueBehavior.CountUpAsAnniversary
+        };
+
+        var eval = CountdownCalculator.Evaluate(item, new DateTime(2026, 4, 11, 10, 0, 0));
+        Assert.True(eval is OverdueCountdown);
+        if (eval is OverdueCountdown countUp)
+        {
+            Assert.Equal(100, countUp.ElapsedDays);
+            Assert.True(countUp.IsPositiveAnniversary);
+        }
+    }
 }
 
 public sealed class BuiltInHolidayPresetsTests
@@ -229,6 +248,7 @@ public sealed class AppDataStoreTests
 
             Assert.Equal(3, initial.Events.Count);
             Assert.NotEmpty(initial.Holidays.StatutoryHolidays);
+            Assert.Equal(BackdropMode.Acrylic, initial.Settings.Backdrop);
             Assert.True(File.Exists(store.StateFilePath));
 
             string zstPath = Path.Combine(tempDir, "backup.tpp.zst");
@@ -240,12 +260,15 @@ public sealed class AppDataStoreTests
             Assert.Equal(initial.Events.Count, restoredZst.Events.Count);
             Assert.Equal(initial.Events[1].Title, restoredZst.Events[1].Title);
             Assert.Equal(DockAnchor.TaskbarLeft, restoredZst.Settings.Anchor);
+            Assert.Equal(BackdropMode.Acrylic, restoredZst.Settings.Backdrop);
 
+            AppStateDocument micaDoc = initial with { Settings = initial.Settings with { Backdrop = BackdropMode.Mica } };
             string plainJsonPath = Path.Combine(tempDir, "backup.json");
-            File.Copy(store.StateFilePath, plainJsonPath);
+            AppDataStore.ExportAnyFormat(micaDoc, plainJsonPath);
             AppStateDocument? restoredJson = AppDataStore.ImportBackupAnyFormat(plainJsonPath);
             Assert.NotNull(restoredJson);
             Assert.Equal(initial.Events.Count, restoredJson.Events.Count);
+            Assert.Equal(BackdropMode.Mica, restoredJson.Settings.Backdrop);
 
             // Verify SchemaVersion 1 migrates cleanly to V4 defaults & 2027 holidays
             string legacyJson = """{"schemaVersion":1,"settings":{"anchor":0,"compatibilityTopMostMode":false},"events":[]}""";
@@ -253,6 +276,7 @@ public sealed class AppDataStoreTests
             AppStateDocument migrated = store.LoadOrCreateDefault(now);
             Assert.Equal(4, migrated.SchemaVersion);
             Assert.Equal(DockAnchor.TaskbarLeft, migrated.Settings.Anchor);
+            Assert.Equal(BackdropMode.Acrylic, migrated.Settings.Backdrop);
             Assert.True(migrated.Settings.CompatibilityTopMostMode);
             Assert.True(migrated.Settings.EnableGlobalHotkey);
             Assert.True(migrated.Settings.EnableHoverTooltip);

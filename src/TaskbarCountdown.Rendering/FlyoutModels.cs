@@ -37,7 +37,7 @@ internal sealed class EventEditorDraft
         DateTime target = nowLocal.Date.AddDays(7);
         return new EventEditorDraft
         {
-            Title = "重要纪念日",
+            Title = string.Empty,
             IconGlyph = "calendar",
             RuleKindIndex = 0,
             Year = target.Year,
@@ -146,6 +146,7 @@ internal enum FlyoutActionKind
     PickCalendarDate,
     StepHour,
     StepMinute,
+    ApplyQuickTime,
     ToggleLeapMonth,
     SelectWeekday,
     ApplyQuickPresetDays,
@@ -154,6 +155,7 @@ internal enum FlyoutActionKind
     CycleOverdueBehavior,
     SelectAccent,
     ToggleDraftPinned,
+    DeleteDraftEvent,
     SaveDraft,
 
     // Settings actions
@@ -161,6 +163,8 @@ internal enum FlyoutActionKind
     StepCustomOffset,
     CycleCompactMode,
     CycleThemeMode,
+    CycleBackdropMode,
+    ToggleAdvancedSettings,
     ToggleCompatibilityTopMost,
     ToggleSecondaryTaskbars,
     ToggleTrayFallback,

@@ -80,7 +80,8 @@ public static class CountdownCalculator
                 : today.DayNumber - targetDate.DayNumber;
 
             string unit = ev.DisplayMode == CountdownDisplayMode.WorkdaysOnly ? "工作日" : "天";
-            return new OverdueCountdown(ev, targetDate, elapsed, unit, secondaryLabel);
+            bool isAnniversary = ev.OverdueBehavior == OverdueBehavior.CountUpAsAnniversary;
+            return new OverdueCountdown(ev, targetDate, elapsed, unit, secondaryLabel, isAnniversary);
         }
 
         if (targetDate == today)

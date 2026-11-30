@@ -22,7 +22,8 @@ public enum CountdownDisplayMode
 public enum OverdueBehavior
 {
     ShowElapsedDays = 0,
-    HideAfterTarget = 1
+    HideAfterTarget = 1,
+    CountUpAsAnniversary = 2
 }
 
 public enum LunarLeapMonthPolicy
@@ -93,11 +94,19 @@ public enum CompactMode
     AlwaysExpanded = 2
 }
 
+public enum BackdropMode
+{
+    Acrylic = 0,
+    Mica = 1,
+    Solid = 2
+}
+
 public sealed record TaskbarSettings
 {
     public DockAnchor Anchor { get; init; } = DockAnchor.TaskbarLeft;
     public int CustomOffsetX { get; init; }
     public ThemeMode Theme { get; init; } = ThemeMode.Auto;
+    public BackdropMode Backdrop { get; init; } = BackdropMode.Acrylic;
     public CompactMode Compact { get; init; } = CompactMode.Auto;
     public bool ShowOnSecondaryTaskbars { get; init; }
     /// <summary>
@@ -159,7 +168,8 @@ public sealed record OverdueCountdown(
     DateOnly TargetDate,
     int ElapsedDays,
     string UnitLabel,
-    string SecondaryDateLabel);
+    string SecondaryDateLabel,
+    bool IsPositiveAnniversary = false);
 
 public sealed record ArchivedCountdown(CountdownItem Event);
 
