@@ -37,11 +37,14 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
     private bool _isPressed;
     private bool _trackingLeave;
     private bool _isCurrentlyShown;
+    private bool _nativeWindowDestroyed;
     private WidgetRenderInput? _lastRenderInput;
     private bool _disposed;
 
     public TaskbarPlacementResult LastPlacement { get; private set; }
     public nint HwndPtr => (nint)_hwnd.Value;
+    public bool NeedsRecreation => _nativeWindowDestroyed;
+    public bool HasValidWindow => _hwnd != default && PInvoke.IsWindow(_hwnd);
 
     public TaskbarWidgetWindow(TaskbarWidgetRenderer renderer, IWidgetHostCallbacks callbacks)
     {
@@ -108,9 +111,10 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
 
         if (geometryChanged)
         {
+            bool positioned;
             if (_embeddedAsChild)
             {
-                PInvoke.SetWindowPos(
+                positioned = PInvoke.SetWindowPos(
                     _hwnd,
                     HWND.HWND_TOP,
                     placement.RelativeX,
@@ -121,7 +125,7 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             }
             else
             {
-                PInvoke.SetWindowPos(
+                positioned = PInvoke.SetWindowPos(
                     _hwnd,
                     HWND.HWND_TOPMOST,
                     placement.ScreenX,
@@ -129,6 +133,12 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
                     placement.Width,
                     placement.Height,
                     SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
+            }
+
+            if (!positioned)
+            {
+                _isCurrentlyShown = false;
+                return;
             }
 
             _isCurrentlyShown = true;
@@ -183,19 +193,22 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             return;
         }
 
-        if (hidden && _isCurrentlyShown)
+        bool isVisible = PInvoke.IsWindowVisible(_hwnd);
+        if (hidden && (_isCurrentlyShown || isVisible))
         {
             PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_HIDE);
             _isCurrentlyShown = false;
         }
-        else if (!hidden && !_isCurrentlyShown)
+        else if (!hidden && (!_isCurrentlyShown || !isVisible))
         {
-            PInvoke.SetWindowPos(
+            if (PInvoke.SetWindowPos(
                 _hwnd,
                 _embeddedAsChild ? HWND.HWND_TOP : HWND.HWND_TOPMOST,
                 0, 0, 0, 0,
-                SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
-            _isCurrentlyShown = true;
+                SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW))
+            {
+                _isCurrentlyShown = true;
+            }
         }
     }
 
@@ -272,7 +285,25 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
     private static LRESULT WndProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
         TaskbarWidgetWindow? self = WindowHelpers.GetWindowUserData<TaskbarWidgetWindow>(hwnd);
-        if (self is null || self._disposed)
+        if (self is null)
+        {
+            return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
+        }
+
+        if (msg == PInvoke.WM_NCDESTROY)
+        {
+            PInvoke.KillTimer(hwnd, TimerIdHoverTip);
+            PInvoke.SetWindowLongPtr(hwnd, WINDOW_LONG_PTR_INDEX.GWLP_USERDATA, 0);
+            self._hwnd = default;
+            self._attachedTaskbarHwnd = 0;
+            self._embeddedAsChild = false;
+            self._isCurrentlyShown = false;
+            self._nativeWindowDestroyed = true;
+            self._lastRenderInput = null;
+            return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
+        }
+
+        if (self._disposed)
         {
             return PInvoke.DefWindowProc(hwnd, msg, wParam, lParam);
         }

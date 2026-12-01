@@ -6,37 +6,36 @@ using Windows.Win32.UI.Accessibility;
 namespace TaskbarCountdown.Interop.Win32;
 
 /// <summary>
-/// Watches only window-level taskbar geometry changes (OBJID_WINDOW on taskbar/tray HWNDs)
-/// so hover/tooltip animations inside Explorer never trigger expensive layout probes.
+/// Watches taskbar and tray window changes across all taskbars without observing Explorer's
+/// high-frequency child-control animations.
 /// </summary>
 public sealed unsafe class ExplorerEventWatcher : IDisposable
 {
-    private UnhookWinEventSafeHandle? _locationHook;
+    private readonly List<UnhookWinEventSafeHandle> _hooks = [];
+    private readonly HashSet<nint> _watchedWindows = [];
     private Action? _onTaskbarLayoutChanged;
     private GCHandle _selfHandle;
-    private nint _taskbarHwnd;
-    private nint _trayHwnd;
     private bool _disposed;
 
     public uint TaskbarCreatedMessageId { get; } = PInvoke.RegisterWindowMessage("TaskbarCreated");
 
-    public void Attach(nint taskbarHwnd, Action onTaskbarLayoutChanged)
+    public void Attach(IReadOnlyList<nint> taskbarHwnds, Action onTaskbarLayoutChanged)
     {
         Detach();
         _onTaskbarLayoutChanged = onTaskbarLayoutChanged;
-        _taskbarHwnd = taskbarHwnd;
-        _trayHwnd = taskbarHwnd != 0
-            ? (nint)PInvoke.FindWindowEx(new HWND((void*)taskbarHwnd), default, "TrayNotifyWnd", null).Value
-            : 0;
 
-        if (taskbarHwnd == 0)
+        HashSet<(uint ProcessId, uint ThreadId)> eventSources = [];
+        foreach (nint taskbarHwnd in taskbarHwnds)
         {
-            return;
+            AddWatchedWindow(taskbarHwnd, eventSources);
+            if (taskbarHwnd != 0)
+            {
+                HWND trayHwnd = PInvoke.FindWindowEx(new HWND((void*)taskbarHwnd), default, "TrayNotifyWnd", null);
+                AddWatchedWindow((nint)trayHwnd.Value, eventSources);
+            }
         }
 
-        uint explorerPid = 0;
-        uint explorerThread = PInvoke.GetWindowThreadProcessId(new HWND((void*)taskbarHwnd), &explorerPid);
-        if (explorerPid == 0)
+        if (_watchedWindows.Count == 0 || eventSources.Count == 0)
         {
             return;
         }
@@ -48,22 +47,67 @@ public sealed unsafe class ExplorerEventWatcher : IDisposable
 
         _sActiveWatcherPtr = GCHandle.ToIntPtr(_selfHandle);
 
-        _locationHook = PInvoke.SetWinEventHook(
-            PInvoke.EVENT_OBJECT_LOCATIONCHANGE,
-            PInvoke.EVENT_OBJECT_LOCATIONCHANGE,
-            null,
-            &WinEventProc,
-            explorerPid,
-            explorerThread,
-            PInvoke.WINEVENT_OUTOFCONTEXT | PInvoke.WINEVENT_SKIPOWNPROCESS);
+        foreach ((uint processId, uint threadId) in eventSources)
+        {
+            AddHook(PInvoke.EVENT_OBJECT_LOCATIONCHANGE, processId, threadId);
+            AddHook(PInvoke.EVENT_OBJECT_SHOW, processId, threadId);
+            AddHook(PInvoke.EVENT_OBJECT_HIDE, processId, threadId);
+        }
     }
 
     public void Detach()
     {
-        _locationHook?.Dispose();
-        _locationHook = null;
-        _taskbarHwnd = 0;
-        _trayHwnd = 0;
+        _sActiveWatcherPtr = IntPtr.Zero;
+        foreach (UnhookWinEventSafeHandle hook in _hooks)
+        {
+            hook.Dispose();
+        }
+
+        _hooks.Clear();
+        _watchedWindows.Clear();
+        _onTaskbarLayoutChanged = null;
+    }
+
+    private void AddWatchedWindow(nint windowHandle, HashSet<(uint ProcessId, uint ThreadId)> eventSources)
+    {
+        if (windowHandle == 0)
+        {
+            return;
+        }
+
+        HWND hwnd = new((void*)windowHandle);
+        if (!PInvoke.IsWindow(hwnd))
+        {
+            return;
+        }
+
+        _watchedWindows.Add(windowHandle);
+        uint processId = 0;
+        uint threadId = PInvoke.GetWindowThreadProcessId(hwnd, &processId);
+        if (processId != 0 && threadId != 0)
+        {
+            eventSources.Add((processId, threadId));
+        }
+    }
+
+    private void AddHook(uint eventId, uint processId, uint threadId)
+    {
+        UnhookWinEventSafeHandle hook = PInvoke.SetWinEventHook(
+            eventId,
+            eventId,
+            null,
+            &WinEventProc,
+            processId,
+            threadId,
+            PInvoke.WINEVENT_OUTOFCONTEXT | PInvoke.WINEVENT_SKIPOWNPROCESS);
+        if (!hook.IsInvalid)
+        {
+            _hooks.Add(hook);
+        }
+        else
+        {
+            hook.Dispose();
+        }
     }
 
     private static IntPtr _sActiveWatcherPtr;
@@ -92,8 +136,7 @@ public sealed unsafe class ExplorerEventWatcher : IDisposable
 
         if (GCHandle.FromIntPtr(ptr).Target is ExplorerEventWatcher watcher && !watcher._disposed)
         {
-            nint h = (nint)hwnd.Value;
-            if (h == watcher._taskbarHwnd || h == watcher._trayHwnd)
+            if (watcher._watchedWindows.Contains((nint)hwnd.Value))
             {
                 watcher._onTaskbarLayoutChanged?.Invoke();
             }

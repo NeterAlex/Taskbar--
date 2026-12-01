@@ -20,6 +20,7 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private const nuint TimerIdMidnight = 1;
     private const nuint TimerIdRotate = 2;
     private const nuint TimerIdLayoutDebounce = 3;
+    private const nuint TimerIdOverlayVisibility = 4;
 
     private const uint CmdOpenFlyout = 101;
     private const uint CmdNewEvent = 102;
@@ -227,9 +228,9 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
         if (reprobeTaskbars)
         {
-            if (_primaryTarget is { TaskbarHwnd: not 0 } primary)
+            if (taskbars.Count > 0)
             {
-                _explorerWatcher.Attach(primary.TaskbarHwnd, RequestDebouncedLayout);
+                _explorerWatcher.Attach(taskbars.Select(t => t.TaskbarHwnd).ToArray(), RequestDebouncedLayout);
             }
             else
             {
@@ -250,8 +251,11 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
         foreach (TaskbarWindowTarget tb in taskbars)
         {
-            if (!_widgets.TryGetValue(tb.TaskbarHwnd, out TaskbarWidgetWindow? widget))
+            if (!_widgets.TryGetValue(tb.TaskbarHwnd, out TaskbarWidgetWindow? widget) ||
+                widget.NeedsRecreation ||
+                !widget.HasValidWindow)
             {
+                widget?.Dispose();
                 widget = new TaskbarWidgetWindow(_widgetRenderer, this);
                 _widgets[tb.TaskbarHwnd] = widget;
             }
@@ -272,11 +276,13 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
         if (_state.Settings.CompatibilityTopMostMode && taskbars.Count > 0)
         {
             _foregroundWatcher.Attach(UpdateOverlayVisibilityFast);
+            PInvoke.SetTimer(_coordinatorHwnd, TimerIdOverlayVisibility, 1000, null);
             UpdateOverlayVisibilityFast();
         }
         else
         {
             _foregroundWatcher.Detach();
+            PInvoke.KillTimer(_coordinatorHwnd, TimerIdOverlayVisibility);
         }
 
         if (_flyout is { IsVisible: true })
@@ -322,10 +328,30 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
     private void UpdateOverlayVisibilityFast()
     {
+        if (!_state.Settings.CompatibilityTopMostMode)
+        {
+            return;
+        }
+
         foreach (TaskbarWindowTarget tb in _cachedTaskbars)
         {
             if (!_widgets.TryGetValue(tb.TaskbarHwnd, out TaskbarWidgetWindow? widget))
             {
+                continue;
+            }
+
+            if (widget.NeedsRecreation || !widget.HasValidWindow)
+            {
+                if (!PInvoke.IsWindow(new HWND((void*)tb.TaskbarHwnd)))
+                {
+                    RequestDebouncedLayout();
+                    continue;
+                }
+
+                widget.Dispose();
+                widget = new TaskbarWidgetWindow(_widgetRenderer, this);
+                _widgets[tb.TaskbarHwnd] = widget;
+                RenderSingleWidget(tb, widget);
                 continue;
             }
 
@@ -1336,6 +1362,10 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 {
                     PInvoke.KillTimer(hwnd, TimerIdLayoutDebounce);
                     self.RefreshAll(reprobeTaskbars: true);
+                }
+                else if (wParam.Value == TimerIdOverlayVisibility)
+                {
+                    self.UpdateOverlayVisibilityFast();
                 }
 
                 return (LRESULT)0;

@@ -20,6 +20,16 @@ public sealed unsafe class ForegroundFullscreenWatcher : IDisposable
 
     public void Attach(Action onForegroundChanged)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_onForegroundChanged == onForegroundChanged && _foregroundHook is not null)
+        {
+            return;
+        }
+
         Detach();
         _onForegroundChanged = onForegroundChanged;
 
@@ -42,8 +52,10 @@ public sealed unsafe class ForegroundFullscreenWatcher : IDisposable
 
     public void Detach()
     {
+        _sActiveWatcherPtr = IntPtr.Zero;
         _foregroundHook?.Dispose();
         _foregroundHook = null;
+        _onForegroundChanged = null;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
