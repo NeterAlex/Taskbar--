@@ -202,12 +202,16 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     public string? GetSettingsToast() => _settingsToast;
     public bool IsAdvancedSettingsOpen() => _advancedSettingsOpen;
     public bool IsTransparencyEnabled() => _themeSnapshot.TransparencyEnabled;
+    public bool IsHighContrast() => _themeSnapshot.IsHighContrast;
+    public bool AreAnimationsEnabled() => _themeSnapshot.AnimationsEnabled;
 
     public ThemeColors GetCurrentTheme() =>
         FluentThemePalette.Create(
             _themeSnapshot.IsTaskbarDark,
             _themeSnapshot.AccentArgb,
-            NativeThemeReader.IsBackdropEffective(_state.Settings.Backdrop, _themeSnapshot.TransparencyEnabled));
+            NativeThemeReader.IsBackdropEffective(_state.Settings.Backdrop, _themeSnapshot.TransparencyEnabled, _themeSnapshot.IsHighContrast),
+            _themeSnapshot.IsHighContrast,
+            _themeSnapshot.HighContrast);
 
     private void RefreshAll(bool reprobeTaskbars)
     {
@@ -713,6 +717,11 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 break;
             }
 
+            case FlyoutActionKind.ClearDraftTitle:
+                _draft.Title = string.Empty;
+                _flyout?.RefreshVisuals(anchor, monitor, dpi);
+                break;
+
             case FlyoutActionKind.SelectGlyph:
                 _draft.IconGlyph = stringParam ?? "calendar";
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
@@ -878,6 +887,10 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 _flyout?.SwitchPage(FlyoutPage.List, anchor, monitor, dpi);
                 break;
 
+            case FlyoutActionKind.SetAnchor:
+                CommitState(_state with { Settings = _state.Settings with { Anchor = (DockAnchor)Math.Clamp(intParam, 0, 2) } });
+                break;
+
             case FlyoutActionKind.CycleAnchor:
             {
                 DockAnchor next = (DockAnchor)(((int)_state.Settings.Anchor + 1) % 3);
@@ -889,6 +902,10 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 CommitState(_state with { Settings = _state.Settings with { CustomOffsetX = Math.Clamp(_state.Settings.CustomOffsetX + (intParam * 20), 0, 3000) } });
                 break;
 
+            case FlyoutActionKind.SetCompactMode:
+                CommitState(_state with { Settings = _state.Settings with { Compact = (CompactMode)Math.Clamp(intParam, 0, 2) } });
+                break;
+
             case FlyoutActionKind.CycleCompactMode:
             {
                 CompactMode next = (CompactMode)(((int)_state.Settings.Compact + 1) % 3);
@@ -896,12 +913,20 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 break;
             }
 
+            case FlyoutActionKind.SetThemeMode:
+                CommitState(_state with { Settings = _state.Settings with { Theme = (ThemeMode)Math.Clamp(intParam, 0, 2) } });
+                break;
+
             case FlyoutActionKind.CycleThemeMode:
             {
                 ThemeMode next = (ThemeMode)(((int)_state.Settings.Theme + 1) % 3);
                 CommitState(_state with { Settings = _state.Settings with { Theme = next } });
                 break;
             }
+
+            case FlyoutActionKind.SetBackdropMode:
+                CommitState(_state with { Settings = _state.Settings with { Backdrop = (BackdropMode)Math.Clamp(intParam, 0, 2) } });
+                break;
 
             case FlyoutActionKind.CycleBackdropMode:
             {

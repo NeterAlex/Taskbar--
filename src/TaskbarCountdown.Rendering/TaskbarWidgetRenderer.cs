@@ -68,10 +68,10 @@ internal sealed unsafe class TaskbarWidgetRenderer(D2DRenderContext context)
                     : palette.WidgetRestBg;
 
             var pillRect = new D2D_RECT_F { left = 0.5f, top = 1.5f, right = width - 0.5f, bottom = height - 1.5f };
-            float pillRadius = 4.5f * input.DpiScale;
+            float pillRadius = 4f * input.DpiScale;
             D2DRenderContext.FillRoundedRect(rt, pillRect, pillRadius, bg);
 
-            if (input.IsHovered)
+            if (input.IsHovered || input.IsPressed)
             {
                 D2DRenderContext.DrawRoundedRect(rt, pillRect, pillRadius, palette.WidgetHoverBorder, 1f);
             }

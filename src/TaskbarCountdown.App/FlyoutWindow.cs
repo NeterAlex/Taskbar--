@@ -9,6 +9,7 @@ using Windows.Win32.Graphics.Direct2D;
 using Windows.Win32.Graphics.Direct2D.Common;
 using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.UI.Controls;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
 using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace TaskbarCountdown.App;
@@ -25,6 +26,8 @@ internal interface IFlyoutHostCallbacks
     string? GetSettingsToast();
     bool IsAdvancedSettingsOpen();
     bool IsTransparencyEnabled();
+    bool IsHighContrast();
+    bool AreAnimationsEnabled();
 }
 
 internal sealed unsafe class FlyoutWindow : IDisposable
@@ -37,6 +40,11 @@ internal sealed unsafe class FlyoutWindow : IDisposable
     private const uint ZoneTooltipDelayMs = 350;
     private const nuint TimerIdDragAutoScroll = 22;
     private const uint DragAutoScrollMs = 30;
+    private const nuint TimerIdMotionTick = 23;
+    private const uint MotionTickMs = 16;
+    private const long PageMotionDurationMs = 167;
+    private const long ToggleMotionDurationMs = 120;
+    private const long DragRowMotionDurationMs = 130;
     private static ushort _sClassAtom;
 
     private readonly D2DRenderContext _d2dContext;
@@ -61,6 +69,10 @@ internal sealed unsafe class FlyoutWindow : IDisposable
     private float _hoverX = -1f;
     private float _hoverY = -1f;
     private int _lastHoverZoneIndex = -1;
+    private FlyoutHitZone? _pressedZone;
+    private int _focusedZoneIndex = -1;
+    private bool _showFocusVisual;
+    private ComboMenuTarget _openComboMenu = ComboMenuTarget.None;
     private HoverTooltipWindow? _zoneTooltip;
     private readonly HCURSOR _dragCursor;
     private Guid _dragCandidateId;
@@ -71,6 +83,13 @@ internal sealed unsafe class FlyoutWindow : IDisposable
     private float _dragGrabOffsetY;
     private float _dragCurrentY;
     private bool _isDraggingRow;
+    private long _pageAnimStartMs;
+    private int _pageSlideDir = 1;
+    private readonly Dictionary<FlyoutActionKind, (float From, float To, long StartMs)> _toggleAnims = [];
+    private readonly Dictionary<Guid, (float FromOffset, long StartMs)> _dragRowAnims = [];
+    private readonly Dictionary<Guid, int> _lastDragVisualSlots = [];
+    private readonly Dictionary<FlyoutActionKind, float> _toggleFrameSnapshot = [];
+    private readonly Dictionary<Guid, float> _dragFrameSnapshot = [];
     private bool _trackingLeave;
     private bool _suppressEditChange;
     private bool _isTitleFocused;
@@ -154,6 +173,14 @@ internal sealed unsafe class FlyoutWindow : IDisposable
         _hoverX = -1f;
         _hoverY = -1f;
         _lastHoverZoneIndex = -1;
+        _pressedZone = null;
+        _focusedZoneIndex = -1;
+        _showFocusVisual = false;
+        _openComboMenu = ComboMenuTarget.None;
+        _pageAnimStartMs = 0;
+        _toggleAnims.Clear();
+        _dragRowAnims.Clear();
+        _lastDragVisualSlots.Clear();
         ResetDragState(releaseCapture: true);
         HideZoneTooltip();
 
@@ -175,6 +202,7 @@ internal sealed unsafe class FlyoutWindow : IDisposable
 
     public void SwitchPage(FlyoutPage page, PixelRect anchorRect, PixelRect monitorRect, float? dpiScale = null)
     {
+        FlyoutPage previous = _currentPage;
         _currentPage = page;
         if (dpiScale is { } ds)
         {
@@ -188,8 +216,19 @@ internal sealed unsafe class FlyoutWindow : IDisposable
 
         _scrollOffsetPx = 0;
         _lastHoverZoneIndex = -1;
+        _pressedZone = null;
+        _focusedZoneIndex = -1;
+        _showFocusVisual = false;
+        _openComboMenu = ComboMenuTarget.None;
+        _toggleAnims.Clear();
+        _dragRowAnims.Clear();
+        _lastDragVisualSlots.Clear();
         ResetDragState(releaseCapture: true);
         HideZoneTooltip();
+        if (previous != page)
+        {
+            StartPageTransition(page == FlyoutPage.List ? -1 : 1);
+        }
         UpdateLayoutSizeAndPosition(anchorRect, monitorRect);
         EnsureRenderTarget();
         SyncTitleEditVisibilityAndText();
@@ -236,11 +275,17 @@ internal sealed unsafe class FlyoutWindow : IDisposable
             (nint)_hwnd.Value,
             _callbacks.GetCurrentTheme().IsDark,
             _callbacks.GetSettings().Backdrop,
-            _callbacks.IsTransparencyEnabled());
+            _callbacks.IsTransparencyEnabled(),
+            _callbacks.IsHighContrast());
     }
 
     public void Hide()
     {
+        _pressedZone = null;
+        _focusedZoneIndex = -1;
+        _showFocusVisual = false;
+        _openComboMenu = ComboMenuTarget.None;
+        StopMotion();
         ResetDragState(releaseCapture: true);
         HideZoneTooltip();
         if (_hwnd != default && IsVisible)
@@ -390,6 +435,16 @@ internal sealed unsafe class FlyoutWindow : IDisposable
             ? new ListDragState(_dragCandidateId, _dragTargetIndex, _dragCurrentY - _dragGrabOffsetY, IsDragging: true)
             : null;
 
+        FlyoutInteractionState interaction = new(
+            HoverX: _hoverX,
+            HoverY: _hoverY,
+            PressedZone: _pressedZone,
+            FocusedZoneIndex: _focusedZoneIndex,
+            ShowFocusVisual: _showFocusVisual,
+            OpenComboMenu: _openComboMenu);
+
+        FlyoutMotionSnapshot? motion = BuildMotionSnapshot();
+
         FlyoutRenderResult result = _renderer.Render(
             _hwndRt,
             _widthPx,
@@ -403,12 +458,12 @@ internal sealed unsafe class FlyoutWindow : IDisposable
             _callbacks.GetSettings(),
             DateTime.Now,
             _callbacks.GetCurrentTheme(),
-            _hoverX,
-            _hoverY,
+            interaction,
             _callbacks.GetSettingsToast(),
             isTitleFocused: _isTitleFocused,
             advancedSettingsOpen: _callbacks.IsAdvancedSettingsOpen(),
-            dragState: dragState);
+            dragState: dragState,
+            motion: motion);
 
         _hitZones = result.HitZones;
 
@@ -448,7 +503,7 @@ internal sealed unsafe class FlyoutWindow : IDisposable
     private LRESULT HandleCtlColorEdit(HDC hdc)
     {
         ThemeColors theme = _callbacks.GetCurrentTheme();
-        uint bgRgb = ToBgr(theme.ControlSurfaceBg);
+        uint bgRgb = ToBgr(theme.EditBoxSurfaceBg);
         uint fgRgb = ToBgr(theme.PrimaryText);
 
         if (_editBgBrush == default || _editBgBrushRgb != bgRgb)
@@ -478,19 +533,27 @@ internal sealed unsafe class FlyoutWindow : IDisposable
 
         if (msg == PInvoke.WM_KEYDOWN)
         {
-            if (wParam.Value == (nuint)Windows.Win32.UI.Input.KeyboardAndMouse.VIRTUAL_KEY.VK_RETURN)
+            if (wParam.Value == (nuint)VIRTUAL_KEY.VK_TAB)
+            {
+                bool shift = (PInvoke.GetKeyState((int)VIRTUAL_KEY.VK_SHIFT) & 0x8000) != 0;
+                PInvoke.SetFocus(self._hwnd);
+                self.FocusFromTitleEdit(shift ? -1 : 1);
+                return (LRESULT)0;
+            }
+
+            if (wParam.Value == (nuint)VIRTUAL_KEY.VK_RETURN)
             {
                 self._callbacks.OnFlyoutAction(FlyoutActionKind.SaveDraft, 0, default, null);
                 return (LRESULT)0;
             }
 
-            if (wParam.Value == (nuint)Windows.Win32.UI.Input.KeyboardAndMouse.VIRTUAL_KEY.VK_ESCAPE)
+            if (wParam.Value == (nuint)VIRTUAL_KEY.VK_ESCAPE)
             {
                 self._callbacks.OnFlyoutAction(FlyoutActionKind.BackToList, 0, default, null);
                 return (LRESULT)0;
             }
         }
-        else if (msg == PInvoke.WM_CHAR && (wParam.Value == '\r' || wParam.Value == 0x1B))
+        else if (msg == PInvoke.WM_CHAR && (wParam.Value == '\r' || wParam.Value == '\t' || wParam.Value == 0x1B))
         {
             return (LRESULT)0;
         }
@@ -582,8 +645,10 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                         if (dy >= 6f * self._dpiScale && dy >= dx * 0.7f)
                         {
                             self._isDraggingRow = true;
+                            self._pressedZone = null;
                             self._dragCurrentY = self._hoverY;
-                            self._dragTargetIndex = self.ComputeDragTargetIndex(self._hoverY);
+                            self.InitDragVisualSlots();
+                            self.UpdateDragTargetIndex(self._hoverY);
                             self.HideZoneTooltip();
                             PInvoke.SetCursor(self._dragCursor);
                             if (self.GetMaxScrollPx() > 0)
@@ -598,7 +663,13 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                     }
 
                     self._dragCurrentY = self._hoverY;
-                    self._dragTargetIndex = self.ComputeDragTargetIndex(self._hoverY);
+                    self.UpdateDragTargetIndex(self._hoverY);
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                    return (LRESULT)0;
+                }
+
+                if (self._pressedZone is not null)
+                {
                     PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
                     return (LRESULT)0;
                 }
@@ -620,7 +691,7 @@ internal sealed unsafe class FlyoutWindow : IDisposable
 
             case PInvoke.WM_MOUSELEAVE:
                 self._trackingLeave = false;
-                if (!self._isDraggingRow)
+                if (!self._isDraggingRow && self._pressedZone is null)
                 {
                     self._hoverX = -1f;
                     self._hoverY = -1f;
@@ -635,40 +706,58 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                 return (LRESULT)0;
 
             case PInvoke.WM_LBUTTONDOWN:
+            {
                 self.HideZoneTooltip();
-                if (self._currentPage == FlyoutPage.List && self._callbacks.GetEvaluations().Count > 1)
+                self._showFocusVisual = false;
+                float downX = WindowHelpers.SignedLowWord(lParam.Value);
+                float downY = WindowHelpers.SignedHighWord(lParam.Value);
+                self._hoverX = downX;
+                self._hoverY = downY;
+                int zoneIdx = self.FindHitZoneIndex(downX, downY);
+                if (zoneIdx >= 0)
                 {
-                    float downX = WindowHelpers.SignedLowWord(lParam.Value);
-                    float downY = WindowHelpers.SignedHighWord(lParam.Value);
-                    int zoneIdx = self.FindHitZoneIndex(downX, downY);
-                    if (zoneIdx >= 0 && self._hitZones[zoneIdx].Action == FlyoutActionKind.SelectPinnedEvent)
+                    FlyoutHitZone zone = self._hitZones[zoneIdx];
+                    self._pressedZone = zone;
+                    if (self._currentPage == FlyoutPage.List &&
+                        self._openComboMenu == ComboMenuTarget.None &&
+                        zone.Action == FlyoutActionKind.SelectPinnedEvent &&
+                        self._callbacks.GetEvaluations().Count > 1)
                     {
-                        FlyoutHitZone rowZone = self._hitZones[zoneIdx];
-                        int originIdx = self.FindEvaluationIndex(rowZone.EventId);
+                        int originIdx = self.FindEvaluationIndex(zone.EventId);
                         if (originIdx >= 0)
                         {
-                            self._dragCandidateId = rowZone.EventId;
+                            self._dragCandidateId = zone.EventId;
                             self._dragOriginIndex = originIdx;
                             self._dragTargetIndex = originIdx;
                             self._dragStartX = downX;
                             self._dragStartY = downY;
-                            self._dragGrabOffsetY = Math.Clamp(downY - rowZone.Bounds.top, 0f, rowZone.Bounds.bottom - rowZone.Bounds.top);
+                            self._dragGrabOffsetY = Math.Clamp(downY - zone.Bounds.top, 0f, zone.Bounds.bottom - zone.Bounds.top);
                             self._dragCurrentY = downY;
                             self._isDraggingRow = false;
-                            PInvoke.SetCapture(hwnd);
                         }
                     }
+
+                    PInvoke.SetCapture(hwnd);
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
                 }
 
                 return (LRESULT)0;
+            }
 
             case PInvoke.WM_LBUTTONUP:
+            {
+                float clickX = WindowHelpers.SignedLowWord(lParam.Value);
+                float clickY = WindowHelpers.SignedHighWord(lParam.Value);
+                self._hoverX = clickX;
+                self._hoverY = clickY;
+
                 if (self._dragCandidateId != default)
                 {
                     bool wasDragging = self._isDraggingRow;
                     Guid draggedId = self._dragCandidateId;
                     int originIdx = self._dragOriginIndex;
                     int targetIdx = self._dragTargetIndex;
+                    self._pressedZone = null;
                     self.ResetDragState(releaseCapture: true);
                     if (wasDragging)
                     {
@@ -685,8 +774,26 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                     }
                 }
 
-                float clickX = WindowHelpers.SignedLowWord(lParam.Value);
-                float clickY = WindowHelpers.SignedHighWord(lParam.Value);
+                if (self._pressedZone is { } pz)
+                {
+                    self._pressedZone = null;
+                    if (PInvoke.GetCapture() == hwnd)
+                    {
+                        PInvoke.ReleaseCapture();
+                    }
+
+                    if (FlyoutRenderer.HitTest(pz.Bounds, clickX, clickY))
+                    {
+                        self.DispatchZoneAction(pz);
+                    }
+                    else
+                    {
+                        PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                    }
+
+                    return (LRESULT)0;
+                }
+
                 for (int i = 0; i < self._hitZones.Count; i++)
                 {
                     FlyoutHitZone zone = self._hitZones[i];
@@ -697,22 +804,20 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                             continue;
                         }
 
-                        self._callbacks.OnFlyoutAction(zone.Action, zone.IntParam, zone.EventId, zone.StringParam);
+                        self.DispatchZoneAction(zone);
                         break;
                     }
                 }
 
                 return (LRESULT)0;
+            }
 
             case PInvoke.WM_CAPTURECHANGED:
-                if (self._dragCandidateId != default && (void*)lParam.Value != hwnd.Value)
+                if ((void*)lParam.Value != hwnd.Value && (self._dragCandidateId != default || self._pressedZone is not null))
                 {
-                    bool wasDragging = self._isDraggingRow;
+                    self._pressedZone = null;
                     self.ResetDragState(releaseCapture: false);
-                    if (wasDragging)
-                    {
-                        PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
-                    }
+                    PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
                 }
 
                 return (LRESULT)0;
@@ -809,7 +914,7 @@ internal sealed unsafe class FlyoutWindow : IDisposable
                                 if (nextScroll != self._scrollOffsetPx)
                                 {
                                     self._scrollOffsetPx = nextScroll;
-                                    self._dragTargetIndex = self.ComputeDragTargetIndex(self._dragCurrentY);
+                                    self.UpdateDragTargetIndex(self._dragCurrentY);
                                     PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
                                 }
                             }
@@ -818,22 +923,78 @@ internal sealed unsafe class FlyoutWindow : IDisposable
 
                     return (LRESULT)0;
                 }
+                else if (wParam.Value == TimerIdMotionTick)
+                {
+                    self.AdvanceMotionTick();
+                    return (LRESULT)0;
+                }
 
                 break;
 
             case PInvoke.WM_KEYDOWN:
-                if (wParam.Value == (nuint)Windows.Win32.UI.Input.KeyboardAndMouse.VIRTUAL_KEY.VK_RETURN &&
-                    self._currentPage == FlyoutPage.Editor)
+                if (wParam.Value == (nuint)VIRTUAL_KEY.VK_TAB)
                 {
-                    self._callbacks.OnFlyoutAction(FlyoutActionKind.SaveDraft, 0, default, null);
+                    bool shift = (PInvoke.GetKeyState((int)VIRTUAL_KEY.VK_SHIFT) & 0x8000) != 0;
+                    self.MoveFocus(shift ? -1 : 1);
                     return (LRESULT)0;
                 }
 
-                if (wParam.Value == (nuint)Windows.Win32.UI.Input.KeyboardAndMouse.VIRTUAL_KEY.VK_ESCAPE)
+                if (wParam.Value is (nuint)VIRTUAL_KEY.VK_UP or (nuint)VIRTUAL_KEY.VK_DOWN)
                 {
+                    int step = wParam.Value == (nuint)VIRTUAL_KEY.VK_DOWN ? 1 : -1;
+                    if (self._openComboMenu != ComboMenuTarget.None)
+                    {
+                        self.MoveFocus(step);
+                        return (LRESULT)0;
+                    }
+
+                    if (self._currentPage == FlyoutPage.List)
+                    {
+                        self.MoveFocus(step, listRowsOnly: true);
+                        return (LRESULT)0;
+                    }
+                }
+
+                if (wParam.Value == (nuint)VIRTUAL_KEY.VK_SPACE &&
+                    self._showFocusVisual &&
+                    self._focusedZoneIndex >= 0 &&
+                    self._focusedZoneIndex < self._hitZones.Count)
+                {
+                    self.DispatchZoneAction(self._hitZones[self._focusedZoneIndex]);
+                    return (LRESULT)0;
+                }
+
+                if (wParam.Value == (nuint)VIRTUAL_KEY.VK_RETURN)
+                {
+                    if (self._showFocusVisual &&
+                        self._focusedZoneIndex >= 0 &&
+                        self._focusedZoneIndex < self._hitZones.Count)
+                    {
+                        self.DispatchZoneAction(self._hitZones[self._focusedZoneIndex]);
+                        return (LRESULT)0;
+                    }
+
+                    if (self._currentPage == FlyoutPage.Editor)
+                    {
+                        self._callbacks.OnFlyoutAction(FlyoutActionKind.SaveDraft, 0, default, null);
+                        return (LRESULT)0;
+                    }
+                }
+
+                if (wParam.Value == (nuint)VIRTUAL_KEY.VK_ESCAPE)
+                {
+                    if (self._openComboMenu != ComboMenuTarget.None)
+                    {
+                        self._openComboMenu = ComboMenuTarget.None;
+                        self._focusedZoneIndex = -1;
+                        PInvoke.InvalidateRect(hwnd, (RECT?)null, false);
+                        return (LRESULT)0;
+                    }
+
                     if (self._dragCandidateId != default)
                     {
                         bool wasDragging = self._isDraggingRow;
+                        self._pressedZone = null;
                         self.ResetDragState(releaseCapture: true);
                         if (wasDragging)
                         {
@@ -944,11 +1105,385 @@ internal sealed unsafe class FlyoutWindow : IDisposable
         _dragOriginIndex = -1;
         _dragTargetIndex = -1;
         _isDraggingRow = false;
+        _dragRowAnims.Clear();
+        _lastDragVisualSlots.Clear();
 
         if (releaseCapture && _hwnd != default && PInvoke.GetCapture() == _hwnd)
         {
             PInvoke.ReleaseCapture();
         }
+    }
+
+    private void DispatchZoneAction(FlyoutHitZone zone)
+    {
+        switch (zone.Action)
+        {
+            case FlyoutActionKind.OpenComboMenu:
+                _openComboMenu = (ComboMenuTarget)zone.IntParam;
+                _focusedZoneIndex = -1;
+                PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+                return;
+
+            case FlyoutActionKind.CloseComboMenu:
+                _openComboMenu = ComboMenuTarget.None;
+                _focusedZoneIndex = -1;
+                PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+                return;
+
+            case FlyoutActionKind.SetAnchor:
+            case FlyoutActionKind.SetCompactMode:
+            case FlyoutActionKind.SetThemeMode:
+            case FlyoutActionKind.SetBackdropMode:
+                _openComboMenu = ComboMenuTarget.None;
+                _focusedZoneIndex = -1;
+                break;
+
+            case FlyoutActionKind.FocusTitleEdit:
+                if (_titleEditHwnd != default)
+                {
+                    _showFocusVisual = false;
+                    PInvoke.SetFocus(_titleEditHwnd);
+                }
+
+                return;
+
+            case FlyoutActionKind.ClearDraftTitle:
+                _callbacks.OnFlyoutAction(FlyoutActionKind.ClearDraftTitle, 0, default, null);
+                if (_titleEditHwnd != default)
+                {
+                    PInvoke.SetFocus(_titleEditHwnd);
+                }
+
+                return;
+
+            case FlyoutActionKind.ToggleDraftPinned:
+                StartToggleAnimation(zone.Action, _callbacks.GetDraft().PinnedToTaskbar);
+                break;
+            case FlyoutActionKind.ToggleSecondaryTaskbars:
+                StartToggleAnimation(zone.Action, _callbacks.GetSettings().ShowOnSecondaryTaskbars);
+                break;
+            case FlyoutActionKind.ToggleHoverTooltip:
+                StartToggleAnimation(zone.Action, _callbacks.GetSettings().EnableHoverTooltip);
+                break;
+            case FlyoutActionKind.ToggleGlobalHotkey:
+                StartToggleAnimation(zone.Action, _callbacks.GetSettings().EnableGlobalHotkey);
+                break;
+            case FlyoutActionKind.ToggleAutoStart:
+                StartToggleAnimation(zone.Action, _callbacks.GetSettings().AutoStartWithWindows);
+                break;
+            case FlyoutActionKind.ToggleTrayFallback:
+                StartToggleAnimation(zone.Action, _callbacks.GetSettings().ShowTrayIconFallback);
+                break;
+        }
+
+        if (zone.IntParam == 0 && IsStepperAction(zone.Action))
+        {
+            return;
+        }
+
+        _callbacks.OnFlyoutAction(zone.Action, zone.IntParam, zone.EventId, zone.StringParam);
+    }
+
+    private void FocusFromTitleEdit(int delta)
+    {
+        for (int i = 0; i < _hitZones.Count; i++)
+        {
+            if (_hitZones[i].Action == FlyoutActionKind.FocusTitleEdit)
+            {
+                _focusedZoneIndex = i;
+                break;
+            }
+        }
+
+        MoveFocus(delta);
+    }
+
+    private void MoveFocus(int delta, bool listRowsOnly = false)
+    {
+        if (_hitZones.Count == 0)
+        {
+            return;
+        }
+
+        List<int> focusable = [];
+        for (int i = 0; i < _hitZones.Count; i++)
+        {
+            FlyoutHitZone z = _hitZones[i];
+            if (!z.IsFocusable)
+            {
+                continue;
+            }
+
+            if (listRowsOnly && z.Action != FlyoutActionKind.SelectPinnedEvent)
+            {
+                continue;
+            }
+
+            focusable.Add(i);
+        }
+
+        if (focusable.Count == 0)
+        {
+            return;
+        }
+
+        int pos = focusable.IndexOf(_focusedZoneIndex);
+        int nextPos = pos < 0
+            ? (delta > 0 ? 0 : focusable.Count - 1)
+            : ((pos + delta + focusable.Count) % focusable.Count);
+
+        _focusedZoneIndex = focusable[nextPos];
+        _showFocusVisual = true;
+
+        FlyoutHitZone target = _hitZones[_focusedZoneIndex];
+        if (_currentPage == FlyoutPage.List && target.Action == FlyoutActionKind.SelectPinnedEvent)
+        {
+            var (clipTop, clipBottom, _) = FlyoutRenderer.GetListMetrics(_heightPx, _dpiScale);
+            int maxScroll = GetMaxScrollPx();
+            if (target.Bounds.top < clipTop)
+            {
+                _scrollOffsetPx = Math.Clamp(_scrollOffsetPx - (int)Math.Ceiling(clipTop - target.Bounds.top), 0, maxScroll);
+            }
+            else if (target.Bounds.bottom > clipBottom)
+            {
+                _scrollOffsetPx = Math.Clamp(_scrollOffsetPx + (int)Math.Ceiling(target.Bounds.bottom - clipBottom), 0, maxScroll);
+            }
+        }
+
+        PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+    }
+
+    private void StartPageTransition(int slideDirection)
+    {
+        if (!_callbacks.AreAnimationsEnabled())
+        {
+            _pageAnimStartMs = 0;
+            return;
+        }
+
+        _pageSlideDir = slideDirection;
+        _pageAnimStartMs = Environment.TickCount64;
+        EnsureMotionTimer();
+    }
+
+    private void StartToggleAnimation(FlyoutActionKind action, bool oldValue)
+    {
+        if (!_callbacks.AreAnimationsEnabled())
+        {
+            _toggleAnims.Remove(action);
+            return;
+        }
+
+        float current = oldValue ? 1f : 0f;
+        if (_toggleAnims.TryGetValue(action, out var existing))
+        {
+            float elapsed = Math.Clamp((Environment.TickCount64 - existing.StartMs) / (float)ToggleMotionDurationMs, 0f, 1f);
+            current = MotionEasing.Lerp(existing.From, existing.To, MotionEasing.FastOutSlowIn(elapsed));
+        }
+
+        _toggleAnims[action] = (current, oldValue ? 0f : 1f, Environment.TickCount64);
+        EnsureMotionTimer();
+    }
+
+    private void InitDragVisualSlots()
+    {
+        _lastDragVisualSlots.Clear();
+        _dragRowAnims.Clear();
+        IReadOnlyList<CountdownEvaluation> evals = _callbacks.GetEvaluations();
+        for (int i = 0; i < evals.Count; i++)
+        {
+            Guid id = FlyoutRenderer.GetEventId(evals[i]);
+            _lastDragVisualSlots[id] = i;
+        }
+    }
+
+    private void UpdateDragTargetIndex(float pointerY)
+    {
+        int nextTarget = ComputeDragTargetIndex(pointerY);
+        if (nextTarget == _dragTargetIndex)
+        {
+            return;
+        }
+
+        _dragTargetIndex = nextTarget;
+        if (!_callbacks.AreAnimationsEnabled() || _dragOriginIndex < 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<CountdownEvaluation> evals = _callbacks.GetEvaluations();
+        var (_, _, rowH) = FlyoutRenderer.GetListMetrics(_heightPx, _dpiScale);
+        long now = Environment.TickCount64;
+
+        for (int i = 0; i < evals.Count; i++)
+        {
+            if (i == _dragOriginIndex)
+            {
+                continue;
+            }
+
+            int newSlot = i;
+            if (_dragOriginIndex < nextTarget && i > _dragOriginIndex && i <= nextTarget)
+            {
+                newSlot = i - 1;
+            }
+            else if (_dragOriginIndex > nextTarget && i >= nextTarget && i < _dragOriginIndex)
+            {
+                newSlot = i + 1;
+            }
+
+            Guid id = FlyoutRenderer.GetEventId(evals[i]);
+            if (_lastDragVisualSlots.TryGetValue(id, out int oldSlot) && oldSlot != newSlot)
+            {
+                float prevOffset = 0f;
+                if (_dragRowAnims.TryGetValue(id, out var existing))
+                {
+                    float t = Math.Clamp((now - existing.StartMs) / (float)DragRowMotionDurationMs, 0f, 1f);
+                    prevOffset = MotionEasing.Lerp(existing.FromOffset, 0f, MotionEasing.FastOutSlowIn(t));
+                }
+
+                _dragRowAnims[id] = (((oldSlot - newSlot) * rowH) + prevOffset, now);
+                EnsureMotionTimer();
+            }
+
+            _lastDragVisualSlots[id] = newSlot;
+        }
+    }
+
+    private void EnsureMotionTimer()
+    {
+        if (_hwnd != default && !_disposed)
+        {
+            PInvoke.SetTimer(_hwnd, TimerIdMotionTick, MotionTickMs, null);
+        }
+    }
+
+    private void StopMotion()
+    {
+        _pageAnimStartMs = 0;
+        _toggleAnims.Clear();
+        _dragRowAnims.Clear();
+        _lastDragVisualSlots.Clear();
+        if (_hwnd != default)
+        {
+            PInvoke.KillTimer(_hwnd, TimerIdMotionTick);
+        }
+    }
+
+    private void AdvanceMotionTick()
+    {
+        long now = Environment.TickCount64;
+        bool anyActive = false;
+
+        if (_pageAnimStartMs > 0)
+        {
+            if (now - _pageAnimStartMs < PageMotionDurationMs)
+            {
+                anyActive = true;
+            }
+            else
+            {
+                _pageAnimStartMs = 0;
+            }
+        }
+
+        if (_toggleAnims.Count > 0)
+        {
+            List<FlyoutActionKind>? finished = null;
+            foreach (var kv in _toggleAnims)
+            {
+                if (now - kv.Value.StartMs < ToggleMotionDurationMs)
+                {
+                    anyActive = true;
+                }
+                else
+                {
+                    (finished ??= []).Add(kv.Key);
+                }
+            }
+
+            if (finished is not null)
+            {
+                foreach (FlyoutActionKind k in finished)
+                {
+                    _toggleAnims.Remove(k);
+                }
+            }
+        }
+
+        if (_dragRowAnims.Count > 0)
+        {
+            List<Guid>? finished = null;
+            foreach (var kv in _dragRowAnims)
+            {
+                if (now - kv.Value.StartMs < DragRowMotionDurationMs)
+                {
+                    anyActive = true;
+                }
+                else
+                {
+                    (finished ??= []).Add(kv.Key);
+                }
+            }
+
+            if (finished is not null)
+            {
+                foreach (Guid k in finished)
+                {
+                    _dragRowAnims.Remove(k);
+                }
+            }
+        }
+
+        if (!anyActive && _hwnd != default)
+        {
+            PInvoke.KillTimer(_hwnd, TimerIdMotionTick);
+        }
+
+        if (_hwnd != default)
+        {
+            PInvoke.InvalidateRect(_hwnd, (RECT?)null, false);
+        }
+    }
+
+    private FlyoutMotionSnapshot? BuildMotionSnapshot()
+    {
+        if (!_callbacks.AreAnimationsEnabled())
+        {
+            return null;
+        }
+
+        long now = Environment.TickCount64;
+        float pageProgress = 1f;
+        if (_pageAnimStartMs > 0)
+        {
+            pageProgress = Math.Clamp((now - _pageAnimStartMs) / (float)PageMotionDurationMs, 0f, 1f);
+        }
+
+        _toggleFrameSnapshot.Clear();
+        foreach (var kv in _toggleAnims)
+        {
+            float t = Math.Clamp((now - kv.Value.StartMs) / (float)ToggleMotionDurationMs, 0f, 1f);
+            _toggleFrameSnapshot[kv.Key] = MotionEasing.Lerp(kv.Value.From, kv.Value.To, MotionEasing.FastOutSlowIn(t));
+        }
+
+        _dragFrameSnapshot.Clear();
+        foreach (var kv in _dragRowAnims)
+        {
+            float t = Math.Clamp((now - kv.Value.StartMs) / (float)DragRowMotionDurationMs, 0f, 1f);
+            _dragFrameSnapshot[kv.Key] = MotionEasing.Lerp(kv.Value.FromOffset, 0f, MotionEasing.FastOutSlowIn(t));
+        }
+
+        if (pageProgress >= 1f && _toggleFrameSnapshot.Count == 0 && _dragFrameSnapshot.Count == 0)
+        {
+            return null;
+        }
+
+        return new FlyoutMotionSnapshot(
+            PageProgress: pageProgress,
+            PageSlideDirection: _pageSlideDir,
+            ToggleProgress: _toggleFrameSnapshot.Count > 0 ? _toggleFrameSnapshot : null,
+            DragRowYOffsets: _dragFrameSnapshot.Count > 0 ? _dragFrameSnapshot : null);
     }
 
     private int GetMaxScrollPx()

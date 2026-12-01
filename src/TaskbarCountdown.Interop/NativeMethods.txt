@@ -50,6 +50,11 @@ ReleaseCapture
 GetCapture
 GetCursorPos
 SystemParametersInfoW
+GetSysColor
+SYS_COLOR_INDEX
+HIGHCONTRASTW
+HCF_*
+GetKeyState
 GetDpiForWindow
 MonitorFromWindow
 MonitorFromPoint

@@ -15,6 +15,7 @@ namespace TaskbarCountdown.Rendering;
 internal sealed unsafe class D2DRenderContext : IDisposable
 {
     private const string PrimaryFontFamily = "Segoe UI Variable Text";
+    private const string DisplayFontFamily = "Segoe UI Variable Display";
     private const string LocaleZhCn = "zh-cn";
 
     private ID2D1Factory* _d2dFactory;
@@ -28,7 +29,7 @@ internal sealed unsafe class D2DRenderContext : IDisposable
     private int _cachedWidth;
     private int _cachedHeight;
 
-    private readonly Dictionary<(int SizeTenths, int Weight, int HAlign, int VAlign, bool WordWrap), nint> _textFormatCache = [];
+    private readonly Dictionary<(int SizeTenths, int Weight, int HAlign, int VAlign, bool WordWrap, bool UseDisplay), nint> _textFormatCache = [];
 
     private bool _disposed;
 
@@ -101,16 +102,17 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_TEXT_ALIGNMENT hAlign = DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT vAlign = DWRITE_PARAGRAPH_ALIGNMENT.DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        bool wordWrap = false)
+        bool wordWrap = false,
+        bool useDisplayFont = false)
     {
         int sizeTenths = Math.Max(60, (int)Math.Round(fontSizePx * 10f));
-        var key = (sizeTenths, (int)weight, (int)hAlign, (int)vAlign, wordWrap);
+        var key = (sizeTenths, (int)weight, (int)hAlign, (int)vAlign, wordWrap, useDisplayFont);
         if (_textFormatCache.TryGetValue(key, out nint existing))
         {
             return (IDWriteTextFormat*)existing;
         }
 
-        IDWriteTextFormat* created = CreateTextFormat(sizeTenths / 10f, weight, hAlign, vAlign, wordWrap);
+        IDWriteTextFormat* created = CreateTextFormat(sizeTenths / 10f, weight, hAlign, vAlign, wordWrap, useDisplayFont);
         _textFormatCache[key] = (nint)created;
         return created;
     }
@@ -120,10 +122,12 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
         DWRITE_TEXT_ALIGNMENT hAlign = DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_PARAGRAPH_ALIGNMENT vAlign = DWRITE_PARAGRAPH_ALIGNMENT.DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        bool wordWrap = false)
+        bool wordWrap = false,
+        bool useDisplayFont = false)
     {
         IDWriteTextFormat* format = null;
-        fixed (char* pFont = PrimaryFontFamily)
+        string family = useDisplayFont ? DisplayFontFamily : PrimaryFontFamily;
+        fixed (char* pFont = family)
         fixed (char* pLocale = LocaleZhCn)
         {
             _dwriteFactory->CreateTextFormat(
@@ -255,6 +259,51 @@ internal sealed unsafe class D2DRenderContext : IDisposable
         {
             brush->Release();
         }
+    }
+
+    internal static void DrawDropShadow(ID2D1RenderTarget* rt, D2D_RECT_F cardRect, float radius, float s, D2D1_COLOR_F baseShadow)
+    {
+        if (baseShadow.a <= 0.001f)
+        {
+            return;
+        }
+
+        var outer = new D2D_RECT_F
+        {
+            left = cardRect.left - (2f * s),
+            top = cardRect.top - (0.5f * s),
+            right = cardRect.right + (2f * s),
+            bottom = cardRect.bottom + (3f * s)
+        };
+        var inner = new D2D_RECT_F
+        {
+            left = cardRect.left - (1f * s),
+            top = cardRect.top,
+            right = cardRect.right + (1f * s),
+            bottom = cardRect.bottom + (1.5f * s)
+        };
+        FillRoundedRect(rt, outer, radius + (2f * s), FluentThemePalette.WithAlpha(baseShadow, baseShadow.a * 0.42f));
+        FillRoundedRect(rt, inner, radius + (1f * s), FluentThemePalette.WithAlpha(baseShadow, baseShadow.a * 0.72f));
+    }
+
+    internal static void DrawFocusVisual(ID2D1RenderTarget* rt, D2D_RECT_F rect, float radius, ThemeColors palette, float s)
+    {
+        var outer = new D2D_RECT_F
+        {
+            left = rect.left - (1f * s),
+            top = rect.top - (1f * s),
+            right = rect.right + (1f * s),
+            bottom = rect.bottom + (1f * s)
+        };
+        var inner = new D2D_RECT_F
+        {
+            left = rect.left + (0.5f * s),
+            top = rect.top + (0.5f * s),
+            right = rect.right - (0.5f * s),
+            bottom = rect.bottom - (0.5f * s)
+        };
+        DrawRoundedRect(rt, outer, radius + (1f * s), palette.FocusOuterStroke, Math.Max(1.5f, 2f * s));
+        DrawRoundedRect(rt, inner, Math.Max(1f, radius - (0.5f * s)), palette.FocusInnerStroke, Math.Max(1f, 1f * s));
     }
 
     internal static void FillEllipse(ID2D1RenderTarget* rt, float cx, float cy, float rx, float ry, D2D1_COLOR_F color)

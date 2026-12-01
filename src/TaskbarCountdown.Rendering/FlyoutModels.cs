@@ -137,6 +137,8 @@ internal enum FlyoutActionKind
     DeleteEvent,
 
     // Editor actions
+    FocusTitleEdit,
+    ClearDraftTitle,
     SelectGlyph,
     SelectRuleKind,
     StepYear,
@@ -160,6 +162,12 @@ internal enum FlyoutActionKind
     SaveDraft,
 
     // Settings actions
+    OpenComboMenu,
+    CloseComboMenu,
+    SetAnchor,
+    SetCompactMode,
+    SetThemeMode,
+    SetBackdropMode,
     CycleAnchor,
     StepCustomOffset,
     CycleCompactMode,
@@ -176,13 +184,32 @@ internal enum FlyoutActionKind
     ExportBackup
 }
 
+internal enum ComboMenuTarget
+{
+    None = 0,
+    Anchor = 1,
+    Compact = 2,
+    Theme = 3,
+    Backdrop = 4
+}
+
+internal readonly record struct FlyoutInteractionState(
+    float HoverX,
+    float HoverY,
+    FlyoutHitZone? PressedZone = null,
+    int FocusedZoneIndex = -1,
+    bool ShowFocusVisual = false,
+    ComboMenuTarget OpenComboMenu = ComboMenuTarget.None);
+
 internal readonly record struct FlyoutHitZone(
     D2D_RECT_F Bounds,
     FlyoutActionKind Action,
     int IntParam = 0,
     Guid EventId = default,
     string? StringParam = null,
-    string? Tooltip = null);
+    string? Tooltip = null,
+    bool IsFocusable = true,
+    float CornerRadius = 4f);
 
 internal readonly record struct ListDragState(
     Guid DraggedEventId,

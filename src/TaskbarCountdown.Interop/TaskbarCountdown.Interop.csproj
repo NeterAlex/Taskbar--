@@ -9,6 +9,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TaskbarCountdown.Rendering" />
     <InternalsVisibleTo Include="TaskbarCountdown" />
+    <InternalsVisibleTo Include="TaskbarCountdown.Rendering.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TaskbarCountdown.Core\TaskbarCountdown.Core.csproj" />

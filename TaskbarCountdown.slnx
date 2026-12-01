@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TaskbarCountdown.Core.Tests/TaskbarCountdown.Core.Tests.csproj" />
+    <Project Path="tests/TaskbarCountdown.Rendering.Tests/TaskbarCountdown.Rendering.Tests.csproj" />
   </Folder>
 </Solution>
