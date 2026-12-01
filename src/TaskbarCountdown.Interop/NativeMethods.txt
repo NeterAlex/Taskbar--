@@ -13,8 +13,6 @@ ScreenToClient
 MoveWindow
 SetParent
 GetParent
-GetWindow
-GET_WINDOW_CMD
 GetWindowLongPtrW
 SetWindowLongPtrW
 FindWindowW
@@ -24,11 +22,7 @@ GetClassNameW
 GetWindowThreadProcessId
 IsWindow
 IsWindowVisible
-IsIconic
-GetForegroundWindow
 SetForegroundWindow
-GetShellWindow
-GetDesktopWindow
 DefWindowProcW
 CallWindowProcW
 GetMessageW
@@ -51,6 +45,9 @@ IMAGE_FLAGS
 GDI_IMAGE_TYPE
 SetCursor
 TrackMouseEvent
+SetCapture
+ReleaseCapture
+GetCapture
 GetCursorPos
 SystemParametersInfoW
 GetDpiForWindow
@@ -105,7 +102,6 @@ EVENT_OBJECT_CREATE
 EVENT_OBJECT_DESTROY
 EVENT_OBJECT_HIDE
 EVENT_OBJECT_SHOW
-EVENT_SYSTEM_FOREGROUND
 WINEVENT_OUTOFCONTEXT
 WINEVENT_SKIPOWNPROCESS
 RegisterHotKey
@@ -159,7 +155,6 @@ AC_SRC_OVER
 AC_SRC_ALPHA
 UPDATE_LAYERED_WINDOW_FLAGS
 DwmSetWindowAttribute
-DwmGetWindowAttribute
 DwmGetColorizationColor
 DwmExtendFrameIntoClientArea
 MARGINS

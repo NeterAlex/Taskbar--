@@ -261,4 +261,52 @@ public static class CountdownCalculator
 
         return $"{targetDate:yyyy-MM-dd}";
     }
+
+    public static List<CountdownItem> ReorderByVisibleIndices(
+        IReadOnlyList<CountdownItem> events,
+        IReadOnlyList<Guid> visibleEventIds,
+        Guid draggedEventId,
+        int targetVisibleIndex)
+    {
+        int fromVisIdx = -1;
+        for (int i = 0; i < visibleEventIds.Count; i++)
+        {
+            if (visibleEventIds[i] == draggedEventId)
+            {
+                fromVisIdx = i;
+                break;
+            }
+        }
+
+        List<CountdownItem> ordered = events.OrderBy(e => e.SortOrder).ThenBy(e => e.CreatedAtUtc).ToList();
+        if (fromVisIdx < 0 || visibleEventIds.Count < 2)
+        {
+            return ordered;
+        }
+
+        int clampedTargetVis = Math.Clamp(targetVisibleIndex, 0, visibleEventIds.Count - 1);
+        if (clampedTargetVis == fromVisIdx)
+        {
+            return ordered;
+        }
+
+        Guid targetNeighborId = visibleEventIds[clampedTargetVis];
+        int fromIdx = ordered.FindIndex(e => e.Id == draggedEventId);
+        int toIdx = ordered.FindIndex(e => e.Id == targetNeighborId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx)
+        {
+            return ordered;
+        }
+
+        CountdownItem moved = ordered[fromIdx];
+        ordered.RemoveAt(fromIdx);
+        ordered.Insert(toIdx, moved);
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            ordered[i] = ordered[i] with { SortOrder = i };
+        }
+
+        return ordered;
+    }
 }

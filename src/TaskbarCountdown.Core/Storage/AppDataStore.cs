@@ -53,8 +53,7 @@ public sealed class AppDataStore
                             SchemaVersion = 3,
                             Settings = doc.Settings with
                             {
-                                Anchor = DockAnchor.TaskbarLeft,
-                                CompatibilityTopMostMode = true
+                                Anchor = DockAnchor.TaskbarLeft
                             }
                         };
                         changed = true;
@@ -75,6 +74,21 @@ public sealed class AppDataStore
                                 EnableGlobalHotkey = true,
                                 EnableHoverTooltip = true,
                                 BuiltInHolidayYear = BuiltInHolidayPresets.SupportedPresetYear
+                            }
+                        };
+                        changed = true;
+                    }
+
+                    if (doc.SchemaVersion < 5)
+                    {
+                        doc = doc with
+                        {
+                            SchemaVersion = 5,
+                            Settings = doc.Settings with
+                            {
+                                Backdrop = doc.Settings.Backdrop == BackdropMode.Acrylic
+                                    ? BackdropMode.Mica
+                                    : doc.Settings.Backdrop
                             }
                         };
                         changed = true;

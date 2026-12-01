@@ -20,7 +20,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private const nuint TimerIdMidnight = 1;
     private const nuint TimerIdRotate = 2;
     private const nuint TimerIdLayoutDebounce = 3;
-    private const nuint TimerIdOverlayVisibility = 4;
 
     private const uint CmdOpenFlyout = 101;
     private const uint CmdNewEvent = 102;
@@ -43,7 +42,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private readonly FlyoutRenderer _flyoutRenderer;
     private readonly TaskbarUiaScanner _uiaScanner;
     private readonly ExplorerEventWatcher _explorerWatcher;
-    private readonly ForegroundFullscreenWatcher _foregroundWatcher;
     private readonly GlobalHotkeyRegistrar _hotkeyRegistrar;
     private readonly GCHandle _selfHandle;
 
@@ -80,7 +78,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
         _flyoutRenderer = new FlyoutRenderer(_d2d);
         _uiaScanner = new TaskbarUiaScanner();
         _explorerWatcher = new ExplorerEventWatcher();
-        _foregroundWatcher = new ForegroundFullscreenWatcher();
         _hotkeyRegistrar = new GlobalHotkeyRegistrar();
         _selfHandle = GCHandle.Alloc(this);
 
@@ -272,19 +269,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
         bool showTray = _state.Settings.ShowTrayIconFallback || taskbars.Count == 0;
         _trayIcon?.SetVisible(showTray);
 
-        // Event-driven watcher for fullscreen apps/games without polling timers
-        if (_state.Settings.CompatibilityTopMostMode && taskbars.Count > 0)
-        {
-            _foregroundWatcher.Attach(UpdateOverlayVisibilityFast);
-            PInvoke.SetTimer(_coordinatorHwnd, TimerIdOverlayVisibility, 1000, null);
-            UpdateOverlayVisibilityFast();
-        }
-        else
-        {
-            _foregroundWatcher.Detach();
-            PInvoke.KillTimer(_coordinatorHwnd, TimerIdOverlayVisibility);
-        }
-
         if (_flyout is { IsVisible: true })
         {
             var (anchor, monitor, dpi) = GetFlyoutAnchorRect();
@@ -307,87 +291,15 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
             : _uiaScanner.InspectTaskbar(tb, _themeSnapshot.IsTaskbarCentered);
         TaskbarPlacementResult placement = TaskbarSlotCalculator.ComputePlacement(layoutSnapshot, _state.Settings, expandedW, compactW);
 
-        bool occluded = _state.Settings.CompatibilityTopMostMode && IsOccludedOrHidden(tb);
-
         widget.UpdateAndRender(
             tb.TaskbarHwnd,
             placement,
-            _state.Settings.CompatibilityTopMostMode,
-            occluded,
             eval,
             _activePinnedIndex,
             _pinnedEvaluations.Count,
             (float)tb.DpiScale,
             _state.Settings.FontScale,
             pal);
-    }
-
-    private static bool IsOccludedOrHidden(TaskbarWindowTarget tb) =>
-        TaskbarDetector.IsFullscreenWindowOnMonitor(tb.TaskbarHwnd, tb.MonitorRect) ||
-        !TaskbarDetector.IsTaskbarVisibleAndNotAutoHidden(tb.TaskbarHwnd, tb.MonitorRect);
-
-    private void UpdateOverlayVisibilityFast()
-    {
-        if (!_state.Settings.CompatibilityTopMostMode)
-        {
-            return;
-        }
-
-        foreach (TaskbarWindowTarget tb in _cachedTaskbars)
-        {
-            if (!_widgets.TryGetValue(tb.TaskbarHwnd, out TaskbarWidgetWindow? widget))
-            {
-                continue;
-            }
-
-            if (widget.NeedsRecreation || !widget.HasValidWindow)
-            {
-                if (!PInvoke.IsWindow(new HWND((void*)tb.TaskbarHwnd)))
-                {
-                    RequestDebouncedLayout();
-                    continue;
-                }
-
-                widget.Dispose();
-                widget = new TaskbarWidgetWindow(_widgetRenderer, this);
-                _widgets[tb.TaskbarHwnd] = widget;
-                RenderSingleWidget(tb, widget);
-                continue;
-            }
-
-            bool hidden = IsOccludedOrHidden(tb);
-            widget.SetHiddenByOcclusion(hidden);
-            if (!hidden && IsTaskbarAboveWidget(tb.TaskbarHwnd, widget.HwndPtr))
-            {
-                widget.ReassertZOrder();
-            }
-        }
-    }
-
-    private static bool IsTaskbarAboveWidget(nint taskbarHwnd, nint widgetHwnd)
-    {
-        if (taskbarHwnd == 0 || widgetHwnd == 0)
-        {
-            return false;
-        }
-
-        // Walk upward in Z-order from widget; if we hit taskbarHwnd above us, reassert TopMost
-        HWND cursor = new((void*)widgetHwnd);
-        for (int i = 0; i < 128; i++)
-        {
-            cursor = PInvoke.GetWindow(cursor, GET_WINDOW_CMD.GW_HWNDPREV);
-            if (cursor == default)
-            {
-                return false;
-            }
-
-            if (cursor.Value == (void*)taskbarHwnd)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private void RequestDebouncedLayout()
@@ -778,6 +690,10 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 MoveEvent(eventId, 1);
                 break;
 
+            case FlyoutActionKind.ReorderEvent:
+                ReorderEvent(eventId, intParam);
+                break;
+
             case FlyoutActionKind.EditEvent:
             {
                 CountdownItem? existing = _state.Events.FirstOrDefault(e => e.Id == eventId);
@@ -999,10 +915,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                 _flyout?.RefreshVisuals(anchor, monitor, dpi);
                 break;
 
-            case FlyoutActionKind.ToggleCompatibilityTopMost:
-                CommitState(_state with { Settings = _state.Settings with { CompatibilityTopMostMode = !_state.Settings.CompatibilityTopMostMode } });
-                break;
-
             case FlyoutActionKind.ToggleSecondaryTaskbars:
                 CommitState(_state with { Settings = _state.Settings with { ShowOnSecondaryTaskbars = !_state.Settings.ShowOnSecondaryTaskbars } });
                 break;
@@ -1130,33 +1042,52 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
     private void MoveEvent(Guid eventId, int direction)
     {
         int visIdx = _allEvaluations.FindIndex(e => GetEventId(e) == eventId);
-        int targetVisIdx = visIdx + direction;
-        if (visIdx < 0 || targetVisIdx < 0 || targetVisIdx >= _allEvaluations.Count)
+        if (visIdx >= 0)
+        {
+            ReorderEvent(eventId, visIdx + direction);
+        }
+    }
+
+    private void ReorderEvent(Guid eventId, int targetVisibleIndex)
+    {
+        List<Guid> visibleIds = [];
+        foreach (CountdownEvaluation eval in _allEvaluations)
+        {
+            if (GetEventId(eval) is { } id)
+            {
+                visibleIds.Add(id);
+            }
+        }
+
+        int visIdx = visibleIds.IndexOf(eventId);
+        int clampedTarget = visibleIds.Count > 0 ? Math.Clamp(targetVisibleIndex, 0, visibleIds.Count - 1) : -1;
+        if (visIdx < 0 || clampedTarget < 0 || clampedTarget == visIdx)
         {
             return;
         }
 
-        Guid? neighborId = GetEventId(_allEvaluations[targetVisIdx]);
-        if (neighborId is null)
+        Guid? activePinnedId = GetActivePinnedId();
+        List<CountdownItem> reordered = CountdownCalculator.ReorderByVisibleIndices(
+            _state.Events,
+            visibleIds,
+            eventId,
+            clampedTarget);
+
+        _state = _state with { Events = reordered };
+        _store.Save(_state);
+        RebuildEvaluations();
+        if (activePinnedId is { } pinnedId)
         {
-            return;
+            int newPinnedIdx = _pinnedEvaluations.FindIndex(e => GetEventId(e) == pinnedId);
+            if (newPinnedIdx >= 0)
+            {
+                _activePinnedIndex = newPinnedIdx;
+            }
         }
 
-        List<CountdownItem> ordered = _state.Events.OrderBy(e => e.SortOrder).ThenBy(e => e.CreatedAtUtc).ToList();
-        int idxA = ordered.FindIndex(e => e.Id == eventId);
-        int idxB = ordered.FindIndex(e => e.Id == neighborId.Value);
-        if (idxA < 0 || idxB < 0)
-        {
-            return;
-        }
-
-        (ordered[idxA], ordered[idxB]) = (ordered[idxB], ordered[idxA]);
-        for (int i = 0; i < ordered.Count; i++)
-        {
-            ordered[i] = ordered[i] with { SortOrder = i };
-        }
-
-        CommitState(_state with { Events = ordered });
+        RefreshAll(reprobeTaskbars: false);
+        ScheduleMidnightTimer();
+        ScheduleRotationTimer();
     }
 
     private void ClampDraftDay()
@@ -1363,10 +1294,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
                     PInvoke.KillTimer(hwnd, TimerIdLayoutDebounce);
                     self.RefreshAll(reprobeTaskbars: true);
                 }
-                else if (wParam.Value == TimerIdOverlayVisibility)
-                {
-                    self.UpdateOverlayVisibilityFast();
-                }
 
                 return (LRESULT)0;
 
@@ -1399,7 +1326,6 @@ internal sealed unsafe class AppCoordinator : IWidgetHostCallbacks, IFlyoutHostC
 
         _disposed = true;
         _hotkeyRegistrar.Dispose();
-        _foregroundWatcher.Dispose();
         _explorerWatcher.Dispose();
 
         foreach (TaskbarWidgetWindow w in _widgets.Values)

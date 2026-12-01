@@ -106,14 +106,9 @@ public sealed record TaskbarSettings
     public DockAnchor Anchor { get; init; } = DockAnchor.TaskbarLeft;
     public int CustomOffsetX { get; init; }
     public ThemeMode Theme { get; init; } = ThemeMode.Auto;
-    public BackdropMode Backdrop { get; init; } = BackdropMode.Acrylic;
+    public BackdropMode Backdrop { get; init; } = BackdropMode.Mica;
     public CompactMode Compact { get; init; } = CompactMode.Auto;
     public bool ShowOnSecondaryTaskbars { get; init; }
-    /// <summary>
-    /// True (default): decoupled TopMost overlay (zero cross-process explorer input-queue lag on Win11).
-    /// False: experimental cross-process SetParent child window.
-    /// </summary>
-    public bool CompatibilityTopMostMode { get; init; } = true;
     public bool ShowTrayIconFallback { get; init; }
     public bool EnableGlobalHotkey { get; init; } = true;
     public bool EnableHoverTooltip { get; init; } = true;
@@ -131,7 +126,7 @@ public sealed record HolidayCalendarConfig
 
 public sealed record AppStateDocument
 {
-    public int SchemaVersion { get; init; } = 4;
+    public int SchemaVersion { get; init; } = 5;
     public TaskbarSettings Settings { get; init; } = new();
     public HolidayCalendarConfig Holidays { get; init; } = new();
     public List<CountdownItem> Events { get; init; } = [];

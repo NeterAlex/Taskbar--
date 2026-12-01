@@ -132,6 +132,7 @@ internal enum FlyoutActionKind
     TogglePinEvent,
     MoveEventUp,
     MoveEventDown,
+    ReorderEvent,
     EditEvent,
     DeleteEvent,
 
@@ -165,7 +166,6 @@ internal enum FlyoutActionKind
     CycleThemeMode,
     CycleBackdropMode,
     ToggleAdvancedSettings,
-    ToggleCompatibilityTopMost,
     ToggleSecondaryTaskbars,
     ToggleTrayFallback,
     ToggleHoverTooltip,
@@ -181,7 +181,14 @@ internal readonly record struct FlyoutHitZone(
     FlyoutActionKind Action,
     int IntParam = 0,
     Guid EventId = default,
-    string? StringParam = null);
+    string? StringParam = null,
+    string? Tooltip = null);
+
+internal readonly record struct ListDragState(
+    Guid DraggedEventId,
+    int TargetIndex,
+    float FloatingTopPx,
+    bool IsDragging);
 
 internal sealed record FlyoutRenderResult(
     int WidthPx,

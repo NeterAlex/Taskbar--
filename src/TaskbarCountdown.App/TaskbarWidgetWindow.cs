@@ -32,7 +32,6 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
     private HWND _hwnd;
     private readonly HCURSOR _handCursor;
     private nint _attachedTaskbarHwnd;
-    private bool _embeddedAsChild;
     private bool _isHovered;
     private bool _isPressed;
     private bool _trackingLeave;
@@ -62,7 +61,7 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
         fixed (char* pTitle = "TaskbarCountdownWidget")
         {
             _hwnd = PInvoke.CreateWindowEx(
-                WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_TOPMOST,
+                WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_NOACTIVATE,
                 new PCWSTR(pClass),
                 new PCWSTR(pTitle),
                 WINDOW_STYLE.WS_POPUP,
@@ -79,8 +78,6 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
     public void UpdateAndRender(
         nint taskbarHwnd,
         TaskbarPlacementResult placement,
-        bool compatibilityTopMostMode,
-        bool isFullscreenOccluded,
         CountdownEvaluation? evaluation,
         int activeIndex,
         int totalPinnedCount,
@@ -93,9 +90,9 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             return;
         }
 
-        if (!placement.IsVisible || (compatibilityTopMostMode && isFullscreenOccluded))
+        if (!placement.IsVisible || !EnsureChildBinding(taskbarHwnd, out bool rebindChanged))
         {
-            if (_isCurrentlyShown)
+            if (_isCurrentlyShown || PInvoke.IsWindowVisible(_hwnd))
             {
                 PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_HIDE);
                 _isCurrentlyShown = false;
@@ -105,35 +102,19 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             return;
         }
 
-        bool rebindChanged = EnsureParentBinding(taskbarHwnd, compatibilityTopMostMode);
         bool geometryChanged = rebindChanged || !_isCurrentlyShown || LastPlacement != placement;
         LastPlacement = placement;
 
         if (geometryChanged)
         {
-            bool positioned;
-            if (_embeddedAsChild)
-            {
-                positioned = PInvoke.SetWindowPos(
-                    _hwnd,
-                    HWND.HWND_TOP,
-                    placement.RelativeX,
-                    placement.RelativeY,
-                    placement.Width,
-                    placement.Height,
-                    SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
-            }
-            else
-            {
-                positioned = PInvoke.SetWindowPos(
-                    _hwnd,
-                    HWND.HWND_TOPMOST,
-                    placement.ScreenX,
-                    placement.ScreenY,
-                    placement.Width,
-                    placement.Height,
-                    SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
-            }
+            bool positioned = PInvoke.SetWindowPos(
+                _hwnd,
+                HWND.HWND_TOP,
+                placement.RelativeX,
+                placement.RelativeY,
+                placement.Width,
+                placement.Height,
+                SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
 
             if (!positioned)
             {
@@ -186,99 +167,42 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             updated);
     }
 
-    public void SetHiddenByOcclusion(bool hidden)
+    private bool EnsureChildBinding(nint taskbarHwnd, out bool rebindChanged)
     {
-        if (_disposed || _hwnd == default || !LastPlacement.IsVisible)
+        rebindChanged = false;
+        if (taskbarHwnd == 0)
         {
-            return;
+            return false;
         }
 
-        bool isVisible = PInvoke.IsWindowVisible(_hwnd);
-        if (hidden && (_isCurrentlyShown || isVisible))
+        HWND targetParent = new((void*)taskbarHwnd);
+        if (!PInvoke.IsWindow(targetParent))
         {
-            PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_HIDE);
-            _isCurrentlyShown = false;
+            return false;
         }
-        else if (!hidden && (!_isCurrentlyShown || !isVisible))
+
+        if (_attachedTaskbarHwnd != taskbarHwnd || PInvoke.GetParent(_hwnd) != targetParent)
         {
-            if (PInvoke.SetWindowPos(
-                _hwnd,
-                _embeddedAsChild ? HWND.HWND_TOP : HWND.HWND_TOPMOST,
-                0, 0, 0, 0,
-                SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW))
+            nint style = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE);
+            style = (style & ~unchecked((nint)(uint)WINDOW_STYLE.WS_POPUP)) | (nint)WINDOW_STYLE.WS_CHILD;
+            PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE, style);
+
+            nint exStyle = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
+            exStyle &= ~(nint)WINDOW_EX_STYLE.WS_EX_TOPMOST;
+            PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, exStyle);
+
+            _ = PInvoke.SetParent(_hwnd, targetParent);
+            if (PInvoke.GetParent(_hwnd) != targetParent)
             {
-                _isCurrentlyShown = true;
+                _attachedTaskbarHwnd = 0;
+                return false;
             }
-        }
-    }
 
-    public void ReassertZOrder()
-    {
-        if (_disposed || _hwnd == default || !LastPlacement.IsVisible)
-        {
-            return;
+            _attachedTaskbarHwnd = taskbarHwnd;
+            rebindChanged = true;
         }
 
-        HWND insertAfter = _embeddedAsChild ? HWND.HWND_TOP : HWND.HWND_TOPMOST;
-        PInvoke.SetWindowPos(
-            _hwnd,
-            insertAfter,
-            0, 0, 0, 0,
-            SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
-    }
-
-    private bool EnsureParentBinding(nint taskbarHwnd, bool compatibilityTopMostMode)
-    {
-        bool wantChild = !compatibilityTopMostMode && taskbarHwnd != 0 && PInvoke.IsWindow(new HWND((void*)taskbarHwnd));
-
-        if (wantChild)
-        {
-            if (!_embeddedAsChild || _attachedTaskbarHwnd != taskbarHwnd)
-            {
-                nint style = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE);
-                style = (style & ~unchecked((nint)(uint)WINDOW_STYLE.WS_POPUP)) | (nint)WINDOW_STYLE.WS_CHILD;
-                PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE, style);
-
-                nint exStyle = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
-                exStyle &= ~(nint)WINDOW_EX_STYLE.WS_EX_TOPMOST;
-                PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, exStyle);
-
-                _ = PInvoke.SetParent(_hwnd, new HWND((void*)taskbarHwnd));
-                if (PInvoke.GetParent(_hwnd).Value == (void*)taskbarHwnd)
-                {
-                    _embeddedAsChild = true;
-                    _attachedTaskbarHwnd = taskbarHwnd;
-                }
-                else
-                {
-                    SwitchToTopMostStyles();
-                }
-
-                return true;
-            }
-        }
-        else if (_embeddedAsChild || _attachedTaskbarHwnd != 0)
-        {
-            SwitchToTopMostStyles();
-            return true;
-        }
-
-        return false;
-    }
-
-    private void SwitchToTopMostStyles()
-    {
-        PInvoke.SetParent(_hwnd, default);
-        nint style = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE);
-        style = (style & ~(nint)WINDOW_STYLE.WS_CHILD) | unchecked((nint)(uint)WINDOW_STYLE.WS_POPUP);
-        PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_STYLE, style);
-
-        nint exStyle = PInvoke.GetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
-        exStyle |= (nint)WINDOW_EX_STYLE.WS_EX_TOPMOST;
-        PInvoke.SetWindowLongPtr(_hwnd, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, exStyle);
-
-        _embeddedAsChild = false;
-        _attachedTaskbarHwnd = 0;
+        return true;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
@@ -296,7 +220,6 @@ internal sealed unsafe class TaskbarWidgetWindow : IDisposable
             PInvoke.SetWindowLongPtr(hwnd, WINDOW_LONG_PTR_INDEX.GWLP_USERDATA, 0);
             self._hwnd = default;
             self._attachedTaskbarHwnd = 0;
-            self._embeddedAsChild = false;
             self._isCurrentlyShown = false;
             self._nativeWindowDestroyed = true;
             self._lastRenderInput = null;

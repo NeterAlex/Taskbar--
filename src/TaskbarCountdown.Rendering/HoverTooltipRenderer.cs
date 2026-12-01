@@ -23,6 +23,39 @@ internal sealed unsafe class HoverTooltipRenderer(D2DRenderContext context)
         return ((int)Math.Ceiling(WidthDip * dpiScale), (int)Math.Ceiling(heightDip * dpiScale));
     }
 
+    public (int WidthPx, int HeightPx) MeasureTextTip(string text, float dpiScale)
+    {
+        float s = Math.Clamp(dpiScale, 1f, 4f);
+        IDWriteTextFormat* fmt = context.GetOrCreateTextFormat(11.5f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_CENTER);
+        float textW = context.MeasureTextWidth(text, fmt);
+        int widthPx = Math.Max((int)Math.Ceiling(36f * s), (int)Math.Ceiling(textW + (18f * s)));
+        int heightPx = (int)Math.Ceiling(26f * s);
+        return (widthPx, heightPx);
+    }
+
+    public void RenderTextTip(
+        nint hwndPtr,
+        int screenX,
+        int screenY,
+        int widthPx,
+        int heightPx,
+        float dpiScale,
+        string text,
+        ThemeColors palette)
+    {
+        context.RenderToLayeredWindow(hwndPtr, screenX, screenY, widthPx, heightPx, targetWrapper =>
+        {
+            ID2D1RenderTarget* rt = (ID2D1RenderTarget*)targetWrapper.Ptr;
+            float s = Math.Clamp(dpiScale, 1f, 4f);
+            var card = new D2D_RECT_F { left = 0.5f, top = 0.5f, right = widthPx - 0.5f, bottom = heightPx - 0.5f };
+            D2DRenderContext.FillRoundedRect(rt, card, 5f * s, palette.FlyoutSurfaceBg);
+            D2DRenderContext.DrawRoundedRect(rt, card, 5f * s, palette.FlyoutBorder, 1f);
+
+            IDWriteTextFormat* fmt = context.GetOrCreateTextFormat(11.5f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_CENTER);
+            context.DrawText(rt, text, fmt, new D2D_RECT_F { left = 4f * s, top = 0, right = widthPx - 4f * s, bottom = heightPx }, palette.PrimaryText);
+        });
+    }
+
     public void Render(
         nint hwndPtr,
         int screenX,

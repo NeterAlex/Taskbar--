@@ -249,7 +249,7 @@ public sealed class AppDataStoreTests
 
             Assert.Equal(3, initial.Events.Count);
             Assert.NotEmpty(initial.Holidays.StatutoryHolidays);
-            Assert.Equal(BackdropMode.Acrylic, initial.Settings.Backdrop);
+            Assert.Equal(BackdropMode.Mica, initial.Settings.Backdrop);
             Assert.True(File.Exists(store.StateFilePath));
 
             string zstPath = Path.Combine(tempDir, "backup.tpp.zst");
@@ -261,27 +261,37 @@ public sealed class AppDataStoreTests
             Assert.Equal(initial.Events.Count, restoredZst.Events.Count);
             Assert.Equal(initial.Events[1].Title, restoredZst.Events[1].Title);
             Assert.Equal(DockAnchor.TaskbarLeft, restoredZst.Settings.Anchor);
-            Assert.Equal(BackdropMode.Acrylic, restoredZst.Settings.Backdrop);
+            Assert.Equal(BackdropMode.Mica, restoredZst.Settings.Backdrop);
 
-            AppStateDocument micaDoc = initial with { Settings = initial.Settings with { Backdrop = BackdropMode.Mica } };
+            AppStateDocument acrylicDoc = initial with { Settings = initial.Settings with { Backdrop = BackdropMode.Acrylic } };
             string plainJsonPath = Path.Combine(tempDir, "backup.json");
-            AppDataStore.ExportAnyFormat(micaDoc, plainJsonPath);
+            AppDataStore.ExportAnyFormat(acrylicDoc, plainJsonPath);
             AppStateDocument? restoredJson = AppDataStore.ImportBackupAnyFormat(plainJsonPath);
             Assert.NotNull(restoredJson);
             Assert.Equal(initial.Events.Count, restoredJson.Events.Count);
-            Assert.Equal(BackdropMode.Mica, restoredJson.Settings.Backdrop);
+            Assert.Equal(BackdropMode.Acrylic, restoredJson.Settings.Backdrop);
 
-            // Verify SchemaVersion 1 migrates cleanly to V4 defaults & 2027 holidays
+            // Verify SchemaVersion 1 migrates cleanly to V5 defaults (Mica) & 2027 holidays (ignoring legacy fields)
             string legacyJson = """{"schemaVersion":1,"settings":{"anchor":0,"compatibilityTopMostMode":false},"events":[]}""";
             File.WriteAllText(store.StateFilePath, legacyJson);
             AppStateDocument migrated = store.LoadOrCreateDefault(now);
-            Assert.Equal(4, migrated.SchemaVersion);
+            Assert.Equal(5, migrated.SchemaVersion);
             Assert.Equal(DockAnchor.TaskbarLeft, migrated.Settings.Anchor);
-            Assert.Equal(BackdropMode.Acrylic, migrated.Settings.Backdrop);
-            Assert.True(migrated.Settings.CompatibilityTopMostMode);
+            Assert.Equal(BackdropMode.Mica, migrated.Settings.Backdrop);
             Assert.True(migrated.Settings.EnableGlobalHotkey);
             Assert.True(migrated.Settings.EnableHoverTooltip);
             Assert.NotEmpty(migrated.Holidays.StatutoryHolidays);
+
+            // Verify SchemaVersion 4 explicit Solid backdrop is preserved on V5 migration
+            AppStateDocument solidV4 = initial with
+            {
+                SchemaVersion = 4,
+                Settings = initial.Settings with { Backdrop = BackdropMode.Solid }
+            };
+            store.Save(solidV4);
+            AppStateDocument migratedSolid = store.LoadOrCreateDefault(now);
+            Assert.Equal(5, migratedSolid.SchemaVersion);
+            Assert.Equal(BackdropMode.Solid, migratedSolid.Settings.Backdrop);
         }
         finally
         {
@@ -293,30 +303,35 @@ public sealed class AppDataStoreTests
     }
 }
 
-public sealed class FullscreenWindowClassifierTests
+public sealed class EventReorderTests
 {
-    [Theory]
-    [InlineData("Progman", true)]
-    [InlineData("WorkerW", true)]
-    [InlineData("SHELLDLL_DefView", true)]
-    [InlineData("Shell_TrayWnd", true)]
-    [InlineData("Shell_SecondaryTrayWnd", true)]
-    [InlineData("Chrome_WidgetWin_1", false)]
-    [InlineData("ApplicationFrameWindow", false)]
-    [InlineData("", false)]
-    public void DesktopAndShellWindowClassesNeverTriggerFullscreenHide(string className, bool expected)
-    {
-        Assert.Equal(expected, FullscreenWindowClassifier.IsNonOccludingShellClass(className));
-    }
-
     [Fact]
-    public void DoesRectCoverMonitorDistinguishesFullscreenFromMaximizedDesktopWindows()
+    public void ReorderByVisibleIndicesMovesDownUpAndPreservesArchivedItems()
     {
-        var monitor = new PixelRect(0, 0, 1920, 1080);
+        var idA = Guid.NewGuid();
+        var idArchived = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var idC = Guid.NewGuid();
 
-        Assert.True(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(0, 0, 1920, 1080), monitor));
-        Assert.True(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(-1920, 0, 3840, 1080), monitor));
-        Assert.False(FullscreenWindowClassifier.DoesRectCoverMonitor(new PixelRect(-8, -8, 1928, 1032), monitor));
-        Assert.False(FullscreenWindowClassifier.DoesRectCoverMonitor(default, monitor));
+        var events = new List<CountdownItem>
+        {
+            new() { Id = idA, Title = "A", SortOrder = 0, Rule = new SolarAnnualRule(1, 1) },
+            new() { Id = idArchived, Title = "Archived", SortOrder = 1, Rule = new OnceRule(new DateOnly(2020, 1, 1)), OverdueBehavior = OverdueBehavior.HideAfterTarget },
+            new() { Id = idB, Title = "B", SortOrder = 2, Rule = new SolarAnnualRule(2, 1) },
+            new() { Id = idC, Title = "C", SortOrder = 3, Rule = new SolarAnnualRule(3, 1) }
+        };
+
+        Guid[] visible = [idA, idB, idC];
+
+        // Move A from visible index 0 -> 2 (to bottom)
+        List<CountdownItem> movedDown = CountdownCalculator.ReorderByVisibleIndices(events, visible, idA, 2);
+        Assert.Equal([idArchived, idB, idC, idA], movedDown.Select(e => e.Id).ToArray());
+        Assert.Equal([0, 1, 2, 3], movedDown.Select(e => e.SortOrder).ToArray());
+
+        // Move C from new visible index 1 -> 0 (to top)
+        Guid[] visibleAfterDown = [idB, idC, idA];
+        List<CountdownItem> movedUp = CountdownCalculator.ReorderByVisibleIndices(movedDown, visibleAfterDown, idC, 0);
+        Assert.Equal([idArchived, idC, idB, idA], movedUp.Select(e => e.Id).ToArray());
+        Assert.Equal([0, 1, 2, 3], movedUp.Select(e => e.SortOrder).ToArray());
     }
 }

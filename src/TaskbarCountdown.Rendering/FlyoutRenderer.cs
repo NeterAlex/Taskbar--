@@ -39,7 +39,7 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         bool hasCustomOffset = false,
         bool advancedSettingsOpen = false)
     {
-        float settingsHeight = 480f + (hasCustomOffset ? 32f : 0f) + (advancedSettingsOpen ? 68f : 0f);
+        float settingsHeight = 480f + (hasCustomOffset ? 32f : 0f) + (advancedSettingsOpen ? 34f : 0f);
         float editorHeight = ruleKindIndex switch
         {
             0 => isCalendarOpen ? 610f : 464f,
@@ -58,6 +58,24 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         return (int)Math.Ceiling(Math.Min(dipHeight, MaxHeightDip) * dpiScale);
     }
 
+    internal static (float ClipTop, float ClipBottom, float RowHeight) GetListMetrics(int heightPx, float dpiScale)
+    {
+        float headerH = 44f * dpiScale;
+        float footerH = 34f * dpiScale;
+        float cardTop = headerH + 2f * dpiScale;
+        float cardBottom = heightPx - footerH - 4f * dpiScale;
+        return (cardTop + 3f * dpiScale, cardBottom - 3f * dpiScale, 48f * dpiScale);
+    }
+
+    internal static Guid GetEventId(CountdownEvaluation eval) => eval.Value switch
+    {
+        UpcomingCountdown u => u.Event.Id,
+        TodayCountdown t => t.Event.Id,
+        OverdueCountdown o => o.Event.Id,
+        ArchivedCountdown a => a.Event.Id,
+        _ => throw new InvalidOperationException()
+    };
+
     public FlyoutRenderResult Render(
         ID2D1HwndRenderTarget* hwndRt,
         int widthPx,
@@ -75,7 +93,8 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         float hoverY,
         string? statusToast,
         bool isTitleFocused = false,
-        bool advancedSettingsOpen = false)
+        bool advancedSettingsOpen = false,
+        ListDragState? dragState = null)
     {
         ID2D1RenderTarget* rt = (ID2D1RenderTarget*)hwndRt;
         List<FlyoutHitZone> zones = [];
@@ -91,7 +110,7 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
             switch (page)
             {
                 case FlyoutPage.List:
-                    RenderListPage(rt, widthPx, heightPx, dpiScale, evaluations, activePinnedId, scrollOffsetPx, settings, nowLocal, palette, hoverX, hoverY, zones);
+                    RenderListPage(rt, widthPx, heightPx, dpiScale, evaluations, activePinnedId, scrollOffsetPx, settings, palette, hoverX, hoverY, dragState, zones);
                     break;
                 case FlyoutPage.Editor:
                     titleEditBox = RenderEditorPage(rt, widthPx, heightPx, dpiScale, draft, nowLocal, palette, hoverX, hoverY, isTitleFocused, zones);
@@ -118,10 +137,10 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         Guid? activePinnedId,
         int scrollOffsetPx,
         TaskbarSettings settings,
-        DateTime nowLocal,
         ThemeColors palette,
         float hoverX,
         float hoverY,
+        ListDragState? dragState,
         List<FlyoutHitZone> zones)
     {
         float pad = 16f * s;
@@ -129,18 +148,17 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         float footerH = 34f * s;
 
         IDWriteTextFormat* titleFmt = context.GetOrCreateTextFormat(15.5f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        IDWriteTextFormat* btnFmt = context.GetOrCreateTextFormat(12f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_CENTER);
 
         // WinUI 3 Flyout Title Header (no split chrome band)
-        context.DrawText(rt, "倒数日", titleFmt, new D2D_RECT_F { left = pad, top = 2f * s, right = widthPx - 110f * s, bottom = headerH }, palette.PrimaryText);
+        context.DrawText(rt, "倒数日", titleFmt, new D2D_RECT_F { left = pad, top = 2f * s, right = widthPx - pad - 68f * s, bottom = headerH }, palette.PrimaryText);
 
         var cfgBtn = new D2D_RECT_F { left = widthPx - pad - 28f * s, top = 8f * s, right = widthPx - pad, bottom = headerH - 8f * s };
-        DrawGhostIconBtn(rt, cfgBtn, 4f * s, VectorIconKind.Gear, 14f * s, palette, hoverX, hoverY, palette.SecondaryText);
-        zones.Add(new FlyoutHitZone(cfgBtn, FlyoutActionKind.OpenSettings));
+        DrawGhostIconBtn(rt, cfgBtn, 4f * s, VectorIconKind.Gear, 14f * s, palette, hoverX, hoverY, palette.SecondaryText, strokeScale: s);
+        zones.Add(new FlyoutHitZone(cfgBtn, FlyoutActionKind.OpenSettings, Tooltip: "设置"));
 
-        var newBtn = new D2D_RECT_F { left = cfgBtn.left - 62f * s, top = 8f * s, right = cfgBtn.left - 4f * s, bottom = headerH - 8f * s };
-        DrawGhostTextIconBtn(rt, newBtn, 4f * s, VectorIconKind.Plus, "新建", btnFmt, palette, hoverX, hoverY, s);
-        zones.Add(new FlyoutHitZone(newBtn, FlyoutActionKind.OpenNewEditor));
+        var newBtn = new D2D_RECT_F { left = cfgBtn.left - 4f * s - 28f * s, top = 8f * s, right = cfgBtn.left - 4f * s, bottom = headerH - 8f * s };
+        DrawGhostIconBtn(rt, newBtn, 4f * s, VectorIconKind.Plus, 14f * s, palette, hoverX, hoverY, palette.SecondaryText, strokeScale: s);
+        zones.Add(new FlyoutHitZone(newBtn, FlyoutActionKind.OpenNewEditor, Tooltip: "新建倒数日"));
 
         // Elevated WinUI 3 Card container for ListView
         float cardTop = headerH + 2f * s;
@@ -155,28 +173,88 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         }
         else
         {
-            float clipTop = cardTop + 3f * s;
-            float clipBottom = cardBottom - 3f * s;
+            var (clipTop, clipBottom, rowH) = GetListMetrics(heightPx, s);
             rt->PushAxisAlignedClip(new D2D_RECT_F { left = listCard.left + 1f, top = clipTop, right = listCard.right - 1f, bottom = clipBottom }, D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             try
             {
-                float rowH = 48f * s;
-                float y = clipTop - scrollOffsetPx;
-
                 IDWriteTextFormat* nameFmt = context.GetOrCreateTextFormat(13f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_MEDIUM);
                 IDWriteTextFormat* metaFmt = context.GetOrCreateTextFormat(11f * s);
                 IDWriteTextFormat* badgeNumFmt = context.GetOrCreateTextFormat(12f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_CENTER);
 
-                for (int i = 0; i < evaluations.Count; i++)
+                int dragFromIdx = -1;
+                if (dragState is { IsDragging: true } activeDrag && evaluations.Count > 1)
                 {
-                    var rowRect = new D2D_RECT_F { left = listCard.left, top = y, right = listCard.right, bottom = y + rowH };
-                    if (rowRect.bottom >= clipTop && rowRect.top <= clipBottom)
+                    for (int i = 0; i < evaluations.Count; i++)
                     {
-                        bool drawBottomLine = i < evaluations.Count - 1;
-                        RenderWinUiListRow(rt, rowRect, s, evaluations[i], activePinnedId, drawBottomLine, palette, hoverX, hoverY, nameFmt, metaFmt, badgeNumFmt, zones);
+                        if (GetEventId(evaluations[i]) == activeDrag.DraggedEventId)
+                        {
+                            dragFromIdx = i;
+                            break;
+                        }
+                    }
+                }
+
+                if (dragFromIdx >= 0 && dragState is { IsDragging: true } drag)
+                {
+                    int targetIdx = Math.Clamp(drag.TargetIndex, 0, evaluations.Count - 1);
+                    float targetSlotY = clipTop - scrollOffsetPx + (targetIdx * rowH);
+                    if (targetSlotY + rowH >= clipTop && targetSlotY <= clipBottom)
+                    {
+                        var slotRect = new D2D_RECT_F
+                        {
+                            left = listCard.left + 4f * s,
+                            top = targetSlotY + 3f * s,
+                            right = listCard.right - 4f * s,
+                            bottom = targetSlotY + rowH - 3f * s
+                        };
+                        D2DRenderContext.FillRoundedRect(rt, slotRect, 4f * s, palette.AccentSoftBg);
+                        D2DRenderContext.DrawRoundedRect(rt, slotRect, 4f * s, FluentThemePalette.WithAlpha(palette.Accent, 0.45f), 1f);
                     }
 
-                    y += rowH;
+                    for (int i = 0; i < evaluations.Count; i++)
+                    {
+                        if (i == dragFromIdx)
+                        {
+                            continue;
+                        }
+
+                        int visualSlot = i;
+                        if (dragFromIdx < targetIdx && i > dragFromIdx && i <= targetIdx)
+                        {
+                            visualSlot = i - 1;
+                        }
+                        else if (dragFromIdx > targetIdx && i >= targetIdx && i < dragFromIdx)
+                        {
+                            visualSlot = i + 1;
+                        }
+
+                        float rowY = clipTop - scrollOffsetPx + (visualSlot * rowH);
+                        var rowRect = new D2D_RECT_F { left = listCard.left, top = rowY, right = listCard.right, bottom = rowY + rowH };
+                        if (rowRect.bottom >= clipTop && rowRect.top <= clipBottom)
+                        {
+                            bool drawBottomLine = visualSlot < evaluations.Count - 1 && visualSlot != targetIdx - 1;
+                            RenderWinUiListRow(rt, rowRect, s, evaluations[i], activePinnedId, drawBottomLine, palette, hoverX, hoverY, nameFmt, metaFmt, badgeNumFmt, zones, suppressHover: true);
+                        }
+                    }
+
+                    float floatingTop = Math.Clamp(drag.FloatingTopPx, clipTop - 2f * s, Math.Max(clipTop - 2f * s, clipBottom - rowH + 2f * s));
+                    var dragRect = new D2D_RECT_F { left = listCard.left, top = floatingTop, right = listCard.right, bottom = floatingTop + rowH };
+                    RenderWinUiListRow(rt, dragRect, s, evaluations[dragFromIdx], activePinnedId, drawBottomLine: false, palette, hoverX, hoverY, nameFmt, metaFmt, badgeNumFmt, zones, suppressHover: true, isDragged: true);
+                }
+                else
+                {
+                    float y = clipTop - scrollOffsetPx;
+                    for (int i = 0; i < evaluations.Count; i++)
+                    {
+                        var rowRect = new D2D_RECT_F { left = listCard.left, top = y, right = listCard.right, bottom = y + rowH };
+                        if (rowRect.bottom >= clipTop && rowRect.top <= clipBottom)
+                        {
+                            bool drawBottomLine = i < evaluations.Count - 1;
+                            RenderWinUiListRow(rt, rowRect, s, evaluations[i], activePinnedId, drawBottomLine, palette, hoverX, hoverY, nameFmt, metaFmt, badgeNumFmt, zones);
+                        }
+
+                        y += rowH;
+                    }
                 }
             }
             finally
@@ -185,26 +263,31 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
             }
         }
 
-        // Seamless bottom status area
+        // Seamless bottom action bar
         float footTop = heightPx - footerH;
-        IDWriteTextFormat* footFmt = context.GetOrCreateTextFormat(11.5f * s);
-        IDWriteTextFormat* chipFmt = context.GetOrCreateTextFormat(11f * s, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT.DWRITE_TEXT_ALIGNMENT_CENTER);
-        context.DrawText(rt, $"{evaluations.Count} 项{FormatFooterLunar(nowLocal)}", footFmt, new D2D_RECT_F { left = pad, top = footTop, right = widthPx - 118f * s, bottom = heightPx }, palette.MutedText);
+        float footBtnSize = 24f * s;
+        float footBtnTop = footTop + 5f * s;
 
-        string compactTxt = settings.Compact == CompactMode.AlwaysCompact ? "紧凑" : "展开";
-        var compactChip = new D2D_RECT_F { left = widthPx - pad - 42f * s, top = footTop + 6f * s, right = widthPx - pad, bottom = heightPx - 6f * s };
-        DrawStatusChip(rt, compactChip, 4f * s, compactTxt, chipFmt, palette, hoverX, hoverY, settings.Compact == CompactMode.AlwaysCompact);
-        zones.Add(new FlyoutHitZone(compactChip, FlyoutActionKind.CycleCompactMode));
-
-        string anchorTxt = settings.Anchor switch
+        var compactBtn = new D2D_RECT_F { left = widthPx - pad - footBtnSize, top = footBtnTop, right = widthPx - pad, bottom = footBtnTop + footBtnSize };
+        var (compactIcon, compactTooltip) = settings.Compact switch
         {
-            DockAnchor.TrayLeft => "托盘侧",
-            DockAnchor.CustomOffset => "自定义",
-            _ => "左侧"
+            CompactMode.AlwaysCompact => (VectorIconKind.CompactCollapse, "外观模式：始终紧凑"),
+            CompactMode.AlwaysExpanded => (VectorIconKind.CompactExpand, "外观模式：始终展开"),
+            _ => (VectorIconKind.CompactAuto, "外观模式：自动")
         };
-        var anchorChip = new D2D_RECT_F { left = compactChip.left - 54f * s, top = footTop + 6f * s, right = compactChip.left - 4f * s, bottom = heightPx - 6f * s };
-        DrawStatusChip(rt, anchorChip, 4f * s, anchorTxt, chipFmt, palette, hoverX, hoverY, false);
-        zones.Add(new FlyoutHitZone(anchorChip, FlyoutActionKind.CycleAnchor));
+        D2D1_COLOR_F compactColor = settings.Compact == CompactMode.AlwaysCompact ? palette.Accent : palette.SecondaryText;
+        DrawGhostIconBtn(rt, compactBtn, 4f * s, compactIcon, 13.5f * s, palette, hoverX, hoverY, compactColor, strokeScale: s);
+        zones.Add(new FlyoutHitZone(compactBtn, FlyoutActionKind.CycleCompactMode, Tooltip: compactTooltip));
+
+        var anchorBtn = new D2D_RECT_F { left = compactBtn.left - 4f * s - footBtnSize, top = footBtnTop, right = compactBtn.left - 4f * s, bottom = footBtnTop + footBtnSize };
+        var (anchorIcon, anchorTooltip) = settings.Anchor switch
+        {
+            DockAnchor.TrayLeft => (VectorIconKind.DockTrayLeft, "停靠位置：托盘左侧"),
+            DockAnchor.CustomOffset => (VectorIconKind.DockCustomOffset, $"停靠位置：自定义 ({settings.CustomOffsetX}px)"),
+            _ => (VectorIconKind.DockLeft, "停靠位置：任务栏左侧")
+        };
+        DrawGhostIconBtn(rt, anchorBtn, 4f * s, anchorIcon, 13.5f * s, palette, hoverX, hoverY, palette.SecondaryText, strokeScale: s);
+        zones.Add(new FlyoutHitZone(anchorBtn, FlyoutActionKind.CycleAnchor, Tooltip: anchorTooltip));
     }
 
     private void RenderWinUiListRow(
@@ -220,9 +303,11 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         IDWriteTextFormat* nameFmt,
         IDWriteTextFormat* metaFmt,
         IDWriteTextFormat* badgeFmt,
-        List<FlyoutHitZone> zones)
+        List<FlyoutHitZone> zones,
+        bool suppressHover = false,
+        bool isDragged = false)
     {
-        bool hovered = HitTest(row, hoverX, hoverY);
+        bool hovered = !suppressHover && HitTest(row, hoverX, hoverY);
         var (iconKind, title, numText, unitText, statusFg, statusBg, urgency) = TaskbarWidgetRenderer.ExtractDisplayParts(eval, palette);
 
         CountdownItem item = eval.Value switch
@@ -244,7 +329,13 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
 
         bool isActive = activePinnedId == item.Id;
 
-        if (hovered || isActive)
+        if (isDragged)
+        {
+            var card = new D2D_RECT_F { left = row.left + 4f * s, top = row.top + 3f * s, right = row.right - 4f * s, bottom = row.bottom - 3f * s };
+            D2DRenderContext.FillRoundedRect(rt, card, 4f * s, palette.ControlSurfaceBg);
+            D2DRenderContext.DrawRoundedRect(rt, card, 4f * s, FluentThemePalette.WithAlpha(palette.Accent, 0.72f), 1.25f);
+        }
+        else if (hovered || isActive)
         {
             var highlight = new D2D_RECT_F { left = row.left + 4f * s, top = row.top + 3f * s, right = row.right - 4f * s, bottom = row.bottom - 3f * s };
             D2DRenderContext.FillRoundedRect(rt, highlight, 4f * s, hovered ? palette.FlyoutRowHoverBg : palette.FlyoutRowSelectedBg);
@@ -310,11 +401,11 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
             var editBtn = new D2D_RECT_F { left = badgeRect.left - 6f * s - actSize, top = actTop, right = badgeRect.left - 6f * s, bottom = actTop + actSize };
             var pinBtn = new D2D_RECT_F { left = editBtn.left - gap - actSize, top = actTop, right = editBtn.left - gap, bottom = actTop + actSize };
 
-            DrawGhostIconBtn(rt, pinBtn, 4f * s, VectorIconKind.Pin, 12.5f * s, palette, hoverX, hoverY, item.PinnedToTaskbar ? palette.Accent : palette.SecondaryText, item.PinnedToTaskbar);
-            DrawGhostIconBtn(rt, editBtn, 4f * s, VectorIconKind.Pencil, 12.5f * s, palette, hoverX, hoverY, palette.SecondaryText);
+            DrawGhostIconBtn(rt, pinBtn, 4f * s, VectorIconKind.Pin, 12.5f * s, palette, hoverX, hoverY, item.PinnedToTaskbar ? palette.Accent : palette.SecondaryText, item.PinnedToTaskbar, strokeScale: s);
+            DrawGhostIconBtn(rt, editBtn, 4f * s, VectorIconKind.Pencil, 12.5f * s, palette, hoverX, hoverY, palette.SecondaryText, strokeScale: s);
 
-            zones.Add(new FlyoutHitZone(pinBtn, FlyoutActionKind.TogglePinEvent, EventId: item.Id));
-            zones.Add(new FlyoutHitZone(editBtn, FlyoutActionKind.EditEvent, EventId: item.Id));
+            zones.Add(new FlyoutHitZone(pinBtn, FlyoutActionKind.TogglePinEvent, EventId: item.Id, Tooltip: item.PinnedToTaskbar ? "取消置顶" : "置顶到任务栏"));
+            zones.Add(new FlyoutHitZone(editBtn, FlyoutActionKind.EditEvent, EventId: item.Id, Tooltip: "编辑"));
 
             textRight = pinBtn.left - 6f * s;
         }
@@ -326,7 +417,10 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
             textRight = dotX - 6f * s;
         }
 
-        zones.Add(new FlyoutHitZone(row, FlyoutActionKind.SelectPinnedEvent, EventId: item.Id));
+        if (!suppressHover)
+        {
+            zones.Add(new FlyoutHitZone(row, FlyoutActionKind.SelectPinnedEvent, EventId: item.Id));
+        }
 
         float textLeft = row.left + innerPad + iconSize + 10f * s;
         context.DrawText(rt, title, nameFmt, new D2D_RECT_F { left = textLeft, top = row.top + 6f * s, right = textRight, bottom = row.top + 25f * s }, palette.PrimaryText);
@@ -815,7 +909,7 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         y += 8f * s;
 
         // Card 3: WinUI 3 SettingsExpander for Advanced options
-        float card3H = 36f * s + (advancedOpen ? 2 * 34f * s : 0f);
+        float card3H = 36f * s + (advancedOpen ? 34f * s : 0f);
         var card3 = new D2D_RECT_F { left = pad, top = y, right = widthPx - pad, bottom = y + card3H };
         DrawWinUiCard(rt, card3, 6f * s, palette);
 
@@ -833,7 +927,6 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         if (advancedOpen)
         {
             D2DRenderContext.DrawLine(rt, card3.left + 12f * s, y, card3.right - 12f * s, y, palette.Divider, 1f);
-            DrawWinUiSwitchRow(rt, card3.left, card3.right, ref y, 34f * s, s, "兼容叠加模式", settings.CompatibilityTopMostMode, labelFmt, palette, hoverX, hoverY, FlyoutActionKind.ToggleCompatibilityTopMost, zones);
             DrawWinUiSwitchRow(rt, card3.left, card3.right, ref y, 34f * s, s, "常驻托盘图标", settings.ShowTrayIconFallback, labelFmt, palette, hoverX, hoverY, FlyoutActionKind.ToggleTrayFallback, zones, drawDivider: false);
         }
 
@@ -1169,7 +1262,8 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
         float hoverX,
         float hoverY,
         D2D1_COLOR_F fg,
-        bool filledAccent = false)
+        bool filledAccent = false,
+        float strokeScale = 1f)
     {
         if (HitTest(rect, hoverX, hoverY))
         {
@@ -1178,46 +1272,7 @@ internal sealed unsafe class FlyoutRenderer(D2DRenderContext context)
 
         float x = rect.left + (rect.right - rect.left - iconSize) / 2f;
         float y = rect.top + (rect.bottom - rect.top - iconSize) / 2f;
-        VectorIcons.Draw(context, rt, icon, x, y, iconSize, fg, filledAccent: filledAccent);
-    }
-
-    private void DrawStatusChip(
-        ID2D1RenderTarget* rt,
-        D2D_RECT_F rect,
-        float radius,
-        string text,
-        IDWriteTextFormat* fmt,
-        ThemeColors palette,
-        float hoverX,
-        float hoverY,
-        bool active)
-    {
-        bool hovered = HitTest(rect, hoverX, hoverY);
-        if (active)
-        {
-            D2DRenderContext.FillRoundedRect(rt, rect, radius, palette.AccentSoftBg);
-            context.DrawText(rt, text, fmt, rect, palette.Accent);
-        }
-        else if (hovered)
-        {
-            D2DRenderContext.FillRoundedRect(rt, rect, radius, palette.FlyoutRowHoverBg);
-            context.DrawText(rt, text, fmt, rect, palette.PrimaryText);
-        }
-        else
-        {
-            context.DrawText(rt, text, fmt, rect, palette.SecondaryText);
-        }
-    }
-
-    private static string FormatFooterLunar(DateTime nowLocal)
-    {
-        var today = DateOnly.FromDateTime(nowLocal);
-        if (today.Year is >= ChineseLunarCalendar.MinYear and <= ChineseLunarCalendar.MaxYear)
-        {
-            return $" · 农历{ChineseLunarCalendar.FromSolar(today).FormatChinese()}";
-        }
-
-        return "";
+        VectorIcons.Draw(context, rt, icon, x, y, iconSize, fg, strokeScale: strokeScale, filledAccent: filledAccent);
     }
 
     internal static bool HitTest(D2D_RECT_F rect, float x, float y) =>

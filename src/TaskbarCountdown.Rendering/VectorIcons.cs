@@ -25,7 +25,13 @@ internal enum VectorIconKind
     Import = 107,
     ChevronUp = 108,
     ChevronDown = 109,
-    ChevronRight = 110
+    ChevronRight = 110,
+    DockLeft = 111,
+    DockTrayLeft = 112,
+    DockCustomOffset = 113,
+    CompactAuto = 114,
+    CompactCollapse = 115,
+    CompactExpand = 116
 }
 
 /// <summary>
@@ -242,6 +248,58 @@ internal static unsafe class VectorIcons
                     PolyLine(rt, b, sw, ss, left, top, u, [(5.8f, 3.4f), (10.4f, 8f), (5.8f, 12.6f)]);
                     break;
                 }
+
+                case VectorIconKind.DockLeft:
+                {
+                    Line(rt, b, sw, ss, left, top, u, 2.8f, 3f, 2.8f, 13f);
+                    RoundRect(rt, b, sw, ss, left, top, u, 5.2f, 5.2f, 13.2f, 10.8f, 1.5f);
+                    break;
+                }
+
+                case VectorIconKind.DockTrayLeft:
+                {
+                    Line(rt, b, sw, ss, left, top, u, 13.2f, 3f, 13.2f, 13f);
+                    RoundRect(rt, b, sw, ss, left, top, u, 2.8f, 5.2f, 10.8f, 10.8f, 1.5f);
+                    break;
+                }
+
+                case VectorIconKind.DockCustomOffset:
+                {
+                    Line(rt, b, sw, ss, left, top, u, 2.8f, 8f, 13.2f, 8f);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(5.4f, 5.4f), (2.6f, 8f), (5.4f, 10.6f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(10.6f, 5.4f), (13.4f, 8f), (10.6f, 10.6f)]);
+                    break;
+                }
+
+                case VectorIconKind.CompactAuto:
+                {
+                    PolyLine(rt, b, sw, ss, left, top, u, [(2.8f, 5.6f), (2.8f, 3.2f), (5.6f, 3.2f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(10.4f, 3.2f), (13.2f, 3.2f), (13.2f, 5.6f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(2.8f, 10.4f), (2.8f, 12.8f), (5.6f, 12.8f)]);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(10.4f, 12.8f), (13.2f, 12.8f), (13.2f, 10.4f)]);
+                    RoundRect(rt, b, sw, ss, left, top, u, 5.6f, 6.2f, 10.4f, 9.8f, 1.2f);
+                    break;
+                }
+
+                case VectorIconKind.CompactCollapse:
+                {
+                    Line(rt, b, sw, ss, left, top, u, 8f, 3f, 8f, 13f);
+                    Line(rt, b, sw, ss, left, top, u, 2f, 8f, 5.6f, 8f);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(3.8f, 5.6f), (5.8f, 8f), (3.8f, 10.4f)]);
+                    Line(rt, b, sw, ss, left, top, u, 14f, 8f, 10.4f, 8f);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(12.2f, 5.6f), (10.2f, 8f), (12.2f, 10.4f)]);
+                    break;
+                }
+
+                case VectorIconKind.CompactExpand:
+                {
+                    Line(rt, b, sw, ss, left, top, u, 8f, 3.2f, 8f, 12.8f);
+                    Line(rt, b, sw, ss, left, top, u, 5.8f, 8f, 2.2f, 8f);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(4.2f, 5.6f), (2f, 8f), (4.2f, 10.4f)]);
+                    Line(rt, b, sw, ss, left, top, u, 10.2f, 8f, 13.8f, 8f);
+                    PolyLine(rt, b, sw, ss, left, top, u, [(11.8f, 5.6f), (14f, 8f), (11.8f, 10.4f)]);
+                    break;
+                }
             }
         }
         finally
@@ -304,6 +362,29 @@ internal static unsafe class VectorIcons
 
     private static D2D_POINT_2F Pt(float left, float top, float u, float x, float y) =>
         new() { x = left + x * u, y = top + y * u };
+
+    private static void RoundRect(
+        ID2D1RenderTarget* rt,
+        ID2D1Brush* b,
+        float sw,
+        ID2D1StrokeStyle* ss,
+        float left,
+        float top,
+        float u,
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        float radius)
+    {
+        var rr = new D2D1_ROUNDED_RECT
+        {
+            rect = new D2D_RECT_F { left = left + x1 * u, top = top + y1 * u, right = left + x2 * u, bottom = top + y2 * u },
+            radiusX = radius * u,
+            radiusY = radius * u
+        };
+        rt->DrawRoundedRectangle(&rr, b, sw, ss);
+    }
 
     private static void Line(
         ID2D1RenderTarget* rt,

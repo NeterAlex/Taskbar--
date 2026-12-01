@@ -84,7 +84,40 @@ internal sealed unsafe class HoverTooltipWindow : IDisposable
             : anchorRect.Bottom + gapPx;
 
         _renderer.Render((nint)_hwnd.Value, x, y, widthPx, heightPx, s, active, allEvaluations, palette);
+        PresentAt(x, y, widthPx, heightPx);
+    }
 
+    public void ShowTextAt(
+        PixelRect anchorRect,
+        PixelRect monitorRect,
+        float dpiScale,
+        string text,
+        ThemeColors palette)
+    {
+        if (_disposed || _hwnd == default || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        float s = Math.Clamp(dpiScale, 1f, 4f);
+        var (widthPx, heightPx) = _renderer.MeasureTextTip(text, s);
+        int gapPx = (int)Math.Ceiling(6f * s);
+
+        int minX = monitorRect.Left + 4;
+        int maxX = Math.Max(minX, monitorRect.Right - widthPx - 4);
+        int x = Math.Clamp(anchorRect.Left + ((anchorRect.Width - widthPx) / 2), minX, maxX);
+
+        bool canFitAbove = anchorRect.Top - heightPx - gapPx >= monitorRect.Top + 4;
+        int y = canFitAbove
+            ? anchorRect.Top - heightPx - gapPx
+            : Math.Min(monitorRect.Bottom - heightPx - 4, anchorRect.Bottom + gapPx);
+
+        _renderer.RenderTextTip((nint)_hwnd.Value, x, y, widthPx, heightPx, s, text, palette);
+        PresentAt(x, y, widthPx, heightPx);
+    }
+
+    private void PresentAt(int x, int y, int widthPx, int heightPx)
+    {
         if (!_visible)
         {
             PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_SHOWNOACTIVATE);

@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using TaskbarCountdown.Core.Layout;
 using Windows.Win32;
 using Windows.Win32.Foundation;
-using Windows.Win32.Graphics.Dwm;
 using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.UI.Shell;
 
@@ -82,62 +81,6 @@ public static unsafe class TaskbarDetector
         };
         nuint state = PInvoke.SHAppBarMessage(PInvoke.ABM_GETSTATE, ref abd);
         return (state & PInvoke.ABS_AUTOHIDE) != 0;
-    }
-
-    public static bool IsTaskbarVisibleAndNotAutoHidden(nint taskbarHwnd, PixelRect monitorRect)
-    {
-        if (taskbarHwnd == 0 || !PInvoke.IsWindowVisible(new HWND((void*)taskbarHwnd)))
-        {
-            return false;
-        }
-
-        if (!PInvoke.GetWindowRect(new HWND((void*)taskbarHwnd), out RECT rc))
-        {
-            return false;
-        }
-
-        // In auto-hide mode when collapsed, taskbar slides nearly off the monitor edge (<= 6px visible)
-        int visibleHeight = Math.Min(rc.bottom, monitorRect.Bottom) - Math.Max(rc.top, monitorRect.Top);
-        int visibleWidth = Math.Min(rc.right, monitorRect.Right) - Math.Max(rc.left, monitorRect.Left);
-        return visibleHeight >= 16 && visibleWidth >= 60;
-    }
-
-    public static bool IsFullscreenWindowOnMonitor(nint taskbarHwnd, PixelRect monitorRect)
-    {
-        HWND fg = PInvoke.GetForegroundWindow();
-        if (fg == default ||
-            fg.Value == (void*)taskbarHwnd ||
-            fg == PInvoke.GetShellWindow() ||
-            fg == PInvoke.GetDesktopWindow() ||
-            !PInvoke.IsWindowVisible(fg) ||
-            PInvoke.IsIconic(fg))
-        {
-            return false;
-        }
-
-        // Skip DWM-cloaked hosts (inactive virtual desktops / suspended UWP frames).
-        int cloaked = 0;
-        if (PInvoke.DwmGetWindowAttribute(fg, DWMWINDOWATTRIBUTE.DWMWA_CLOAKED, &cloaked, sizeof(int)).Succeeded && cloaked != 0)
-        {
-            return false;
-        }
-
-        // Clicking the desktop or having no open windows focuses Progman/WorkerW whose rect spans the full screen.
-        char* buffer = stackalloc char[64];
-        int len = PInvoke.GetClassName(fg, buffer, 64);
-        if (len > 0 && FullscreenWindowClassifier.IsNonOccludingShellClass(new ReadOnlySpan<char>(buffer, len)))
-        {
-            return false;
-        }
-
-        if (!PInvoke.GetWindowRect(fg, out RECT fgRect))
-        {
-            return false;
-        }
-
-        return FullscreenWindowClassifier.DoesRectCoverMonitor(
-            new PixelRect(fgRect.left, fgRect.top, fgRect.right, fgRect.bottom),
-            monitorRect);
     }
 
     private static bool TryBuildTarget(HWND hwnd, bool isPrimary, out TaskbarWindowTarget target)
